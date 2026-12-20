@@ -239,7 +239,10 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
             template = TrafficTemplateRepository.Template.BUILTIN;
         }
         TrafficValues values = trafficValues(display, side);
-        int bgColor = template.id().equals("melbourne_metro") ? 0xFF070B10
+        String rawTplId = display.templateId(side) == null ? ""
+                : display.templateId(side).trim().toLowerCase(java.util.Locale.ROOT);
+        int bgColor = (rawTplId.equals("melbourne_metro")
+                || rawTplId.startsWith("melbourne_cabin")) ? 0xFF070B10
                 : template.backgroundColor();
         VertexConsumer background = buffers.getBuffer(RenderType.textBackground());
         solidQuad(background, poseStack.last().pose(),
@@ -285,7 +288,10 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
         if (display.overlayTemplateId(side).isBlank() && template.textSequence().present()) {
             template = TrafficTemplateRepository.Template.BUILTIN;
         }
-        int bgColor = template.id().equals("melbourne_metro") ? 0xFF070B10
+        String rawTplId = display.templateId(side) == null ? ""
+                : display.templateId(side).trim().toLowerCase(java.util.Locale.ROOT);
+        int bgColor = (rawTplId.equals("melbourne_metro")
+                || rawTplId.startsWith("melbourne_cabin")) ? 0xFF070B10
                 : template.backgroundColor();
         solidQuad(buffers.getBuffer(RenderType.textBackground()), poseStack.last().pose(),
                 doorFacePoint(bottomStart, topStart, horizontal, length, 0, 0, outward),

@@ -595,5 +595,10 @@
   "screen.minescreen.train_configurator.status.saved": "Saved",
   "screen.minescreen.train_configurator.status.reset": "Reset",
   "screen.minescreen.traffic.hide_suffix_off": "Hide _ Suffix: OFF",
-  "screen.minescreen.traffic.hide_suffix_on": "Hide _ Suffix: ON"
+  "screen.minescreen.traffic.hide_suffix_on": "Hide _ Suffix: ON",
+  "screen.minescreen.ceiling.style.default": "Style: Default",
+  "screen.minescreen.ceiling.style.melb_auto": "Style: Melb Auto",
+  "screen.minescreen.ceiling.style.melb_next": "Style: Melb Next",
+  "screen.minescreen.ceiling.style.melb_map": "Style: Melb Map",
+  "screen.minescreen.ceiling.style.custom": "Style: Custom"
 }
