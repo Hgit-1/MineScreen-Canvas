@@ -1569,14 +1569,11 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                 String depDest = dep.destination().isBlank() ? stationName : dep.destination();
                 depDest = conciseStation(TrafficTemplateRepository.mappedStationName(
                         templateId, depDest));
-                String depTrain = dep.trainName() == null ? "" : dep.trainName().trim();
-                boolean hasDepTrainName = !depTrain.isBlank()
-                        && !depTrain.equalsIgnoreCase("Unnamed Train")
-                        && !depTrain.equals("未命名列车");
-                String depTitle = hasCustomScreenLine ? configuredLine
-                        : useDestMode ? depDest
-                        : hasDepTrainName ? depTrain : depDest;
-                String depPattern = melbourneStoppingPatternLabel(dep.upcomingStops(),
+                dev.minescreen.TrainServiceProfile depProfile =
+                        ClientTrainProfileState.profile(dep.trainId());
+                String depTitle = melbourneDepartureTitle(display.trafficLine(backSide), dep,
+                        depDest);
+                String depPattern = melbourneStoppingPatternLabel(depProfile, dep.upcomingStops(),
                         dep.trainType(), dep.trainName(), dep.loop(), true);
                 String depLine = depTime + "  " + depTitle + "   " + depPattern;
                 drawFitted(depLine, margin + 3.5F, textY,
@@ -1590,13 +1587,12 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
             float rY = bottomTop + 1.0F;
             float rH = Math.max(3.5F, bottomRowH - 1.2F);
             float textY = rY + (rH - font.lineHeight * bottomTextScale) * 0.5F;
-            String serviceInfo = hasCustomScreenLine ? configuredLine
-                    : useDestMode ? firstDest
-                    : hasCustomTrainName ? customTrainName : firstDest;
+            String serviceInfo = melbourneDepartureTitle(display.trafficLine(backSide), first,
+                    firstDest);
             if (first.carriageCount() > 0) {
                 serviceInfo += "  ·  " + first.carriageCount() + " Cars";
             }
-            String firstPattern = melbourneStoppingPatternLabel(first.upcomingStops(),
+            String firstPattern = melbourneStoppingPatternLabel(firstProfile, first.upcomingStops(),
                     first.trainType(), first.trainName(), first.loop(), false);
             drawFitted(serviceInfo + "   " + firstPattern, margin + 3.5F, textY,
                     bottomLeftW - 6.0F, darkText, bottomTextScale, poseStack, buffers);
