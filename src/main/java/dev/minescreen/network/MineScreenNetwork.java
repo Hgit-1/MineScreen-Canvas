@@ -8,19 +8,25 @@ import java.util.Map;
 
 import dev.minescreen.MineScreen;
 import dev.minescreen.MineScreenConfig;
+import dev.minescreen.compat.CreateTrainScheduleServerCompat;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
+import net.neoforged.neoforge.network.registration.NetworkRegistry;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
 /** Optional stage-5 metadata channel. All registered payloads are state-only, never frame data. */
 public final class MineScreenNetwork {
-    /** Bumped when traffic_display_update gained the persisted PLATFORM/ONBOARD role. */
-    public static final String PROTOCOL_VERSION = "13";
+    /** Bumped when TrainServiceProfile gained per-terminus directional line names. */
+    public static final String PROTOCOL_VERSION = "15";
     private static final Set<String> CONTENT_TYPES = Set.of("IDLE", "VIDEO", "WEB", "VNC");
     private static final Map<NavigationKey, Long> LAST_WEB_NAVIGATION = new HashMap<>();
+
+    private static final Map<ServerPlayer, Integer> PROFILE_REQUESTS = new java.util.WeakHashMap<>();
+    private static final Map<ServerPlayer, Integer> PROFILE_UPDATES = new java.util.WeakHashMap<>();
 
     private MineScreenNetwork() {
     }
@@ -78,6 +84,78 @@ public final class MineScreenNetwork {
                 MineScreenNetwork::handleCarriageStatusRequest);
         registrar.playToClient(CarriageStatusPayload.TYPE, CarriageStatusPayload.STREAM_CODEC,
                 MineScreenNetwork::handleCarriageStatus);
+        registrar.playToClient(TrainProfileSyncPayload.TYPE, TrainProfileSyncPayload.STREAM_CODEC,
+                MineScreenNetwork::handleTrainProfileSync);
+        registrar.playToServer(TrainProfileUpdatePayload.TYPE,
+                TrainProfileUpdatePayload.STREAM_CODEC,
+                MineScreenNetwork::handleTrainProfileUpdate);
+        registrar.playToServer(TrainProfileRequestPayload.TYPE,
+                TrainProfileRequestPayload.STREAM_CODEC,
+                MineScreenNetwork::handleTrainProfileRequest);
+    }
+
+    public static void sendTrainProfiles(ServerPlayer player) {
+        if (player == null || player.getServer() == null
+                || !NetworkRegistry.hasChannel(player.connection, TrainProfileSyncPayload.TYPE.id())) return;
+        PacketDistributor.sendToPlayer(player, buildTrainProfileSync(player.getServer()));
+    }
+
+    private static TrainProfileSyncPayload buildTrainProfileSync(
+            net.minecraft.server.MinecraftServer server) {
+        var profiles = dev.minescreen.TrainProfileRuntimeData.get(server).allProfiles();
+        var trains = dev.minescreen.compat.CreateTrainScheduleServerCompat.listTrains(server);
+        return new TrainProfileSyncPayload(profiles, trains);
+    }
+
+    private static void handleTrainProfileSync(TrainProfileSyncPayload payload,
+            net.neoforged.neoforge.network.handling.IPayloadContext context) {
+        if (FMLEnvironment.dist.isClient()) {
+            dev.minescreen.client.ClientTrainProfileState.accept(payload);
+        }
+    }
+
+    private static void handleTrainProfileRequest(TrainProfileRequestPayload payload,
+            net.neoforged.neoforge.network.handling.IPayloadContext context) {
+        if (!(context.player() instanceof ServerPlayer player) || player.getServer() == null) {
+            return;
+        }
+        if (player.isHolding(MineScreen.TRAIN_CONFIGURATOR_ITEM.get())
+                && allowProfileAction(player, PROFILE_REQUESTS, 20)) {
+            sendTrainProfiles(player);
+        }
+    }
+
+    private static boolean allowProfileAction(ServerPlayer player, Map<ServerPlayer, Integer> last,
+            int interval) {
+        int tick = player.getServer().getTickCount();
+        Integer previous = last.get(player);
+        if (previous != null && tick - previous < interval) return false;
+        last.put(player, tick);
+        return true;
+    }
+
+    private static void handleTrainProfileUpdate(TrainProfileUpdatePayload payload,
+            net.neoforged.neoforge.network.handling.IPayloadContext context) {
+        if (!(context.player() instanceof ServerPlayer player) || player.getServer() == null) {
+            return;
+        }
+        if (!allowProfileAction(player, PROFILE_UPDATES, 4)) {
+            player.sendSystemMessage(Component.translatable("screen.minescreen.train_configurator.retry"));
+            return;
+        }
+        if (player.isSpectator() || !player.isHolding(MineScreen.TRAIN_CONFIGURATOR_ITEM.get())
+                || !CreateTrainScheduleServerCompat.mayEditTrain(player, payload.trainId())) {
+            player.sendSystemMessage(Component.translatable("screen.minescreen.train_configurator.denied"));
+            return;
+        }
+        var server = player.getServer();
+        dev.minescreen.TrainProfileRuntimeData.get(server).setProfile(payload.trainId(), payload.profile());
+        var sync = buildTrainProfileSync(server);
+        for (ServerPlayer recipient : server.getPlayerList().getPlayers()) {
+            if (NetworkRegistry.hasChannel(recipient.connection, TrainProfileSyncPayload.TYPE.id())) {
+                PacketDistributor.sendToPlayer(recipient, sync);
+            }
+        }
     }
 
     private static void handleCarriageStatusRequest(CarriageStatusRequestPayload payload,
@@ -363,7 +441,8 @@ public final class MineScreenNetwork {
                         payload.stationBindingName(),
                         payload.stationTurnaroundName(), payload.stationTrainType(),
                         payload.stationMapTemplateId(), payload.textColor(), payload.backgroundColor(),
-                        payload.animation(), payload.speed(), payload.fontSize(), player.getUUID());
+                        payload.animation(), payload.speed(), payload.fontSize(),
+                        payload.hideStationSuffix(), player.getUUID());
             }
         }
     }

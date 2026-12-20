@@ -117,6 +117,9 @@ public final class MineScreen {
             "keyboard", () -> new KeyboardItem(new Item.Properties().stacksTo(1)));
     public static final DeferredHolder<Item, Item> SCREEN_CONFIGURATOR_ITEM = ITEMS.register(
             "screen_configurator", () -> new Item(new Item.Properties().stacksTo(1)));
+    public static final DeferredHolder<Item, TrainConfiguratorItem> TRAIN_CONFIGURATOR_ITEM =
+            ITEMS.register("train_configurator",
+                    () -> new TrainConfiguratorItem(new Item.Properties().stacksTo(1)));
     public static final DeferredHolder<net.minecraft.world.level.block.entity.BlockEntityType<?>,
             net.minecraft.world.level.block.entity.BlockEntityType<ScreenBlockEntity>> SCREEN_BLOCK_ENTITY =
             BLOCK_ENTITY_TYPES.register("screen", () -> net.minecraft.world.level.block.entity.BlockEntityType.Builder
@@ -166,6 +169,7 @@ public final class MineScreen {
                         output.accept(TRAIN_LIGHT_PANEL_ITEM.get());
                         output.accept(KEYBOARD_ITEM.get());
                         output.accept(SCREEN_CONFIGURATOR_ITEM.get());
+                        output.accept(TRAIN_CONFIGURATOR_ITEM.get());
                     })
                     .build());
     public static final DeferredHolder<SoundEvent, SoundEvent> VIDEO_AUDIO = SOUND_EVENTS.register(
@@ -209,6 +213,7 @@ public final class MineScreen {
             event.accept(TRAIN_LIGHT_PANEL_ITEM.get());
             event.accept(KEYBOARD_ITEM.get());
             event.accept(SCREEN_CONFIGURATOR_ITEM.get());
+            event.accept(TRAIN_CONFIGURATOR_ITEM.get());
         }
     }
 }

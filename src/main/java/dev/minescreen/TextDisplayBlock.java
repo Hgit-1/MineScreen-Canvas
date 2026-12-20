@@ -72,11 +72,11 @@ public final class TextDisplayBlock extends BaseEntityBlock {
     protected VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos,
             CollisionContext context) {
         return switch (state.getValue(FACING)) {
-            case NORTH -> box(0.0D, 1.0D, 0.0D, 16.0D, 15.0D, 3.0D);
-            case SOUTH -> box(0.0D, 1.0D, 13.0D, 16.0D, 15.0D, 16.0D);
-            case EAST -> box(13.0D, 1.0D, 0.0D, 16.0D, 15.0D, 16.0D);
-            case WEST -> box(0.0D, 1.0D, 0.0D, 3.0D, 15.0D, 16.0D);
-            default -> box(0.0D, 1.0D, 0.0D, 16.0D, 15.0D, 3.0D);
+            case NORTH -> box(0.0D, 0.0D, 0.0D, 16.0D, 16.0D, 3.0D);
+            case SOUTH -> box(0.0D, 0.0D, 13.0D, 16.0D, 16.0D, 16.0D);
+            case EAST -> box(13.0D, 0.0D, 0.0D, 16.0D, 16.0D, 16.0D);
+            case WEST -> box(0.0D, 0.0D, 0.0D, 3.0D, 16.0D, 16.0D);
+            default -> box(0.0D, 0.0D, 0.0D, 16.0D, 16.0D, 3.0D);
         };
     }
 }

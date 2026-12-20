@@ -75,6 +75,11 @@ public final class MovingStructureCompat {
         return BRIDGE.findDisplayHit();
     }
 
+    /** Returns the Create train UUID when the crosshair is pointing at a train carriage. */
+    public static java.util.UUID findTrainHit() {
+        return BRIDGE.findTrainHit();
+    }
+
     /** Applies a server-authoritative update to an already rendered carriage. */
     public static void applyDisplayState(MovingCeilingDisplayStatePayload payload) {
         BRIDGE.applyDisplayState(payload);
@@ -141,6 +146,11 @@ public final class MovingStructureCompat {
             }
 
             @Override
+            public java.util.UUID findTrainHit() {
+                return null;
+            }
+
+            @Override
             public void applyDisplayState(MovingCeilingDisplayStatePayload payload) {
             }
 
@@ -163,6 +173,10 @@ public final class MovingStructureCompat {
 
         MovingDisplayHit findDisplayHit();
 
+        default java.util.UUID findTrainHit() {
+            return null;
+        }
+
         void applyDisplayState(MovingCeilingDisplayStatePayload payload);
 
         void applyTrafficDisplayState(MovingTrafficDisplayUpdatePayload payload);
@@ -183,13 +197,22 @@ public final class MovingStructureCompat {
         ARRIVED
     }
 
-    public record CarriageTrainStatus(String trainName, String serviceType, String stationName,
-            String terminalStation, int carriageCount, int carriageNumber,
+    public record CarriageTrainStatus(java.util.UUID trainId, String trainName, String serviceType,
+            String stationName, String terminalStation, int carriageCount, int carriageNumber,
             List<String> upcomingStops, long etaTicks, double distance, ArrivalPhase phase,
             long dwellTicks, boolean schedulePresent) {
+        public CarriageTrainStatus(String trainName, String serviceType, String stationName,
+                String terminalStation, int carriageCount, int carriageNumber,
+                List<String> upcomingStops, long etaTicks, double distance, ArrivalPhase phase,
+                long dwellTicks, boolean schedulePresent) {
+            this(null, trainName, serviceType, stationName, terminalStation, carriageCount,
+                    carriageNumber, upcomingStops, etaTicks, distance, phase, dwellTicks,
+                    schedulePresent);
+        }
+
         public CarriageTrainStatus(String trainName, String stationName, long etaTicks,
                 double distance, ArrivalPhase phase) {
-            this(trainName, "", stationName, "", 0, 0, List.of(), etaTicks, distance, phase,
+            this(null, trainName, "", stationName, "", 0, 0, List.of(), etaTicks, distance, phase,
                     -1L, false);
         }
 

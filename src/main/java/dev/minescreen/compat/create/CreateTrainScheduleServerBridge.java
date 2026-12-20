@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 import com.simibubi.create.Create;
 import com.simibubi.create.content.contraptions.AbstractContraptionEntity;
@@ -22,6 +23,8 @@ import com.simibubi.create.content.trains.station.GlobalStation;
 import com.simibubi.create.content.trains.station.StationBlockEntity;
 
 import dev.minescreen.compat.CreateTrainScheduleServerCompat;
+import dev.minescreen.TrainProfileRuntimeData;
+import dev.minescreen.TrainServiceProfile;
 import dev.minescreen.TrainNameFormat;
 import dev.minescreen.TrainEtaEstimator;
 import dev.minescreen.PassengerArrivalLogic;
@@ -29,6 +32,8 @@ import dev.minescreen.network.CarriageStatusPayload;
 import dev.minescreen.network.MovingCeilingDisplayStatePayload;
 import dev.minescreen.network.MovingCeilingDisplayUpdatePayload;
 import dev.minescreen.network.MovingTrafficDisplayUpdatePayload;
+import dev.minescreen.network.TrainProfilePolicy;
+import dev.minescreen.network.TrainProfileSyncPayload;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
@@ -85,12 +90,30 @@ public final class CreateTrainScheduleServerBridge
                     : activeSchedule ? scheduledEta(level, train, station.name) : -1L;
             if (eta < 0L) eta = etaToStation(level, train, station);
             if (eta < 0L) continue;
-            RouteEndpoints endpoints = routeEndpoints(train, station.name, turnaroundStation);
-            String destination = endpoints.destination().isBlank()
-                    && train.navigation != null && train.navigation.destination != null
-                    ? safe(train.navigation.destination.name) : endpoints.destination();
-            List<String> upcomingStops = stopsToTerminus(train, station.name, endpoints,
-                    destination, turnaroundStation, railways.trains.values());
+            TrainServiceProfile profile = profileFor(level, train);
+            List<String> turnarounds = effectiveTurnarounds(profile, turnaroundStation);
+            RouteEndpoints endpoints;
+            String destination;
+            List<String> upcomingStops;
+            if (!profile.manualRouteChain().isEmpty()) {
+                upcomingStops = buildManualChainStops(profile.manualRouteChain(), station.name,
+                        profile.circuitRoute(), false);
+                String originStop = profile.manualRouteChain().getFirst().stationName();
+                String destStop = profile.circuitRoute()
+                        ? (upcomingStops.size() > 1 ? stripSkipped(upcomingStops.get(1))
+                                : originStop)
+                        : profile.manualRouteChain().getLast().stationName();
+                endpoints = new RouteEndpoints(originStop, destStop, profile.circuitRoute());
+                destination = destStop;
+            } else {
+                endpoints = routeEndpoints(train, station.name, turnarounds, true,
+                        profile.circuitRoute());
+                destination = endpoints.destination().isBlank()
+                        && train.navigation != null && train.navigation.destination != null
+                        ? safe(train.navigation.destination.name) : endpoints.destination();
+                upcomingStops = stopsToTerminus(train, station.name, endpoints,
+                        destination, turnarounds, railways.trains.values());
+            }
             TrainNameFormat name = TrainNameFormat.parse(
                     train.name == null ? "" : train.name.getString());
             int carriageCount = train.carriages == null ? 0 : train.carriages.size();
@@ -135,7 +158,9 @@ public final class CreateTrainScheduleServerBridge
         String trainName = parsedName.displayName();
         String serviceType = parsedName.serviceTypeOrLegacy();
         int carriageCount = train.carriages == null ? 0 : train.carriages.size();
-        RouteSummary route = routeSummary(train, turnaroundStation, railways.trains.values());
+        TrainServiceProfile profile = profileFor(level, train);
+        RouteSummary route = routeSummary(train, profile, turnaroundStation,
+                railways.trains.values());
         boolean schedulePresent = train.runtime != null && train.runtime.getSchedule() != null
                 && !train.runtime.paused;
         // Create can retain the completed Navigation object briefly after currentStation is set.
@@ -236,6 +261,109 @@ public final class CreateTrainScheduleServerBridge
     }
 
     @Override
+    public boolean mayEditTrain(ServerPlayer player, UUID trainId) {
+        if (Create.RAILWAYS == null || player.getServer() == null) return false;
+        GlobalRailwayManager railways = Create.RAILWAYS.sided(player.getServer().overworld());
+        if (railways == null || railways.trains == null) return false;
+        Train train = railways.trains.get(trainId);
+        return train != null && !train.invalid && TrainProfilePolicy.mayEdit(
+                player.getUUID(), train.owner, player.hasPermissions(2));
+    }
+
+    @Override
+    public List<TrainProfileSyncPayload.TrainSummary> listTrains(MinecraftServer server) {
+        if (server == null || Create.RAILWAYS == null) return List.of();
+        ServerLevel overworld = server.overworld();
+        if (overworld == null) return List.of();
+        GlobalRailwayManager railways = Create.RAILWAYS.sided(overworld);
+        if (railways == null || railways.trains == null) return List.of();
+        List<TrainProfileSyncPayload.TrainSummary> summaries = new ArrayList<>();
+        for (Train train : railways.trains.values()) {
+            if (train == null || train.invalid || train.id == null) continue;
+            String name = train.name == null ? "" : train.name.getString();
+            List<String> stops = new ArrayList<>();
+            if (train.runtime != null && train.runtime.getSchedule() != null) {
+                try {
+                    for (ScheduledStop stop : collectScheduledStops(train.runtime.getSchedule())) {
+                        if (stops.stream().noneMatch(s -> s.equalsIgnoreCase(stop.name()))) {
+                            stops.add(stop.name());
+                        }
+                    }
+                } catch (RuntimeException ignored) {
+                }
+            }
+            summaries.add(new TrainProfileSyncPayload.TrainSummary(train.id, name, stops));
+        }
+        summaries.sort(Comparator.comparing(
+                s -> s.trainName().toLowerCase(Locale.ROOT)));
+        return List.copyOf(summaries);
+    }
+
+    private static TrainServiceProfile profileFor(ServerLevel level, Train train) {
+        if (level == null || level.getServer() == null || train == null || train.id == null) {
+            return TrainServiceProfile.EMPTY;
+        }
+        return TrainProfileRuntimeData.get(level.getServer()).getProfile(train.id);
+    }
+
+    private static List<String> effectiveTurnarounds(TrainServiceProfile profile,
+            String displayTurnaround) {
+        if (profile != null && !profile.turnaroundStations().isEmpty()) {
+            return profile.turnaroundStations();
+        }
+        if (displayTurnaround != null && !displayTurnaround.isBlank()) {
+            return List.of(displayTurnaround.trim());
+        }
+        return List.of();
+    }
+
+    private static List<String> buildManualChainStops(
+            List<TrainServiceProfile.RouteStopEntry> chain, String anchorStation,
+            boolean circuit, boolean fullLegForCarriage) {
+        if (chain == null || chain.isEmpty()) return List.of();
+        int n = chain.size();
+        int startIdx = -1;
+        if (anchorStation != null && !anchorStation.isBlank()) {
+            for (int i = 0; i < n; i++) {
+                if (sameStation(chain.get(i).stationName(), anchorStation)) {
+                    startIdx = i;
+                    break;
+                }
+            }
+            if (startIdx < 0) {
+                for (int i = 0; i < n; i++) {
+                    if (sameBaseStation(chain.get(i).stationName(), anchorStation)) {
+                        startIdx = i;
+                        break;
+                    }
+                }
+            }
+        }
+        if (startIdx < 0) startIdx = 0;
+        List<String> result = new ArrayList<>();
+        if (circuit) {
+            for (int step = 0; step < n && result.size() < 32; step++) {
+                TrainServiceProfile.RouteStopEntry entry = chain.get((startIdx + step) % n);
+                result.add(entry.skipped() ? "~" + entry.stationName() : entry.stationName());
+            }
+        } else {
+            int from = fullLegForCarriage ? 0 : startIdx;
+            for (int i = from; i < n && result.size() < 32; i++) {
+                TrainServiceProfile.RouteStopEntry entry = chain.get(i);
+                result.add(entry.skipped() ? "~" + entry.stationName() : entry.stationName());
+            }
+        }
+        return result;
+    }
+
+    private static String stripSkipped(String value) {
+        if (value == null) return "";
+        String trimmed = value.trim();
+        while (trimmed.startsWith("~")) trimmed = trimmed.substring(1).trim();
+        return trimmed;
+    }
+
+    @Override
     public boolean updateMovingTrafficDisplay(ServerLevel level, ServerPlayer player,
             MovingTrafficDisplayUpdatePayload payload) {
         Entity candidate = level.getEntity(payload.entityId());
@@ -319,6 +447,7 @@ public final class CreateTrainScheduleServerBridge
         tag.putString(prefix + "station_turnaround_name", payload.stationTurnaroundName());
         tag.putString(prefix + "station_train_type", payload.stationTrainType());
         tag.putString(prefix + "station_map_template", payload.stationMapTemplateId());
+        tag.putBoolean(prefix + "hide_station_suffix", payload.hideStationSuffix());
         if (!tag.hasUUID("owner")) tag.putUUID("owner", editor);
     }
 
@@ -484,19 +613,29 @@ public final class CreateTrainScheduleServerBridge
         return TrainNameFormat.parse(name).serviceTypeOrLegacy();
     }
 
-    private static RouteSummary routeSummary(Train train, String turnaroundStation,
-            java.util.Collection<Train> allTrains) {
+    private static RouteSummary routeSummary(Train train, TrainServiceProfile profile,
+            String turnaroundStation, java.util.Collection<Train> allTrains) {
         GlobalStation current = train.getCurrentStation();
         String activeStation = current != null && current.name != null && !current.name.isBlank()
                 ? current.name
                 : train.navigation != null && train.navigation.destination != null
                         ? safe(train.navigation.destination.name) : "";
-        RouteEndpoints endpoints = routeEndpoints(train, activeStation, turnaroundStation, false);
+        if (profile != null && !profile.manualRouteChain().isEmpty()) {
+            List<String> stops = buildManualChainStops(profile.manualRouteChain(), activeStation,
+                    profile.circuitRoute(), true);
+            String terminal = profile.circuitRoute() ? ""
+                    : profile.manualRouteChain().getLast().stationName();
+            return new RouteSummary(terminal, stops);
+        }
+        List<String> turnarounds = effectiveTurnarounds(profile, turnaroundStation);
+        boolean circuitOverride = profile != null && profile.circuitRoute();
+        RouteEndpoints endpoints = routeEndpoints(train, activeStation, turnarounds, false,
+                circuitOverride);
         // A loop has no passenger-facing terminus. Keep it blank and let displays use the next
         // station/direction; never put an internal sentinel into network or template text.
         String scheduledTerminal = endpoints.loop() ? "" : endpoints.destination();
         List<String> stops = legStopsForCarriage(train, activeStation, endpoints,
-                scheduledTerminal, turnaroundStation, allTrains);
+                scheduledTerminal, turnarounds, allTrains);
         if (stops.isEmpty()) {
             if (!activeStation.isBlank()) addExactStop(stops, activeStation);
             if (train.runtime != null && train.runtime.getSchedule() != null) {
@@ -521,7 +660,7 @@ public final class CreateTrainScheduleServerBridge
     }
 
     private static List<String> legStopsForCarriage(Train train, String activeStation,
-            RouteEndpoints endpoints, String terminal, String turnaroundStation,
+            RouteEndpoints endpoints, String terminal, List<String> turnaroundStations,
             java.util.Collection<Train> allTrains) {
         if (train.runtime == null || train.runtime.getSchedule() == null) {
             return new ArrayList<>();
@@ -545,7 +684,7 @@ public final class CreateTrainScheduleServerBridge
                 return expandIntermediateSkippedStops(train, stops, allTrains);
             }
             boolean[] apices = findTurnaroundApices(scheduledStops, cycleLen, schedule.cyclic,
-                    turnaroundStation);
+                    turnaroundStations);
             boolean approachingApex = apices[activeIdx] && train.getCurrentStation() == null;
             int originIdx = activeIdx;
             if (!apices[activeIdx] || approachingApex) {
@@ -594,17 +733,8 @@ public final class CreateTrainScheduleServerBridge
      * navigation destination is only its next stop, so using it as the terminus made every
      * intermediate station appear to be the final destination.
      */
-    private static RouteEndpoints routeEndpoints(Train train, String stationName) {
-        return routeEndpoints(train, stationName, "", true);
-    }
-
     private static RouteEndpoints routeEndpoints(Train train, String stationName,
-            String turnaroundStation) {
-        return routeEndpoints(train, stationName, turnaroundStation, true);
-    }
-
-    private static RouteEndpoints routeEndpoints(Train train, String stationName,
-            String turnaroundStation, boolean platformBoard) {
+            List<String> turnaroundStations, boolean platformBoard, boolean circuitOverride) {
         if (train.runtime == null || train.runtime.getSchedule() == null) {
             return RouteEndpoints.EMPTY;
         }
@@ -618,7 +748,8 @@ public final class CreateTrainScheduleServerBridge
             int boardIndex = resolveBoardStopIndex(scheduledStops, cycleLen, schedule.cyclic,
                     activeIndex, stationName);
             int effectiveIndex = (boardIndex >= 0 ? boardIndex : activeIndex) % cycleLen;
-            if (TrainNameFormat.parse(train.name == null ? "" : train.name.getString()).loop()) {
+            if (circuitOverride
+                    || TrainNameFormat.parse(train.name == null ? "" : train.name.getString()).loop()) {
                 return loopEndpoints(scheduledStops, effectiveIndex, stationName);
             }
 
@@ -669,7 +800,7 @@ public final class CreateTrainScheduleServerBridge
             }
 
             boolean[] apices = findTurnaroundApices(scheduledStops, cycleLen, schedule.cyclic,
-                    turnaroundStation);
+                    turnaroundStations);
             boolean approachingApexOnboard = !platformBoard
                     && apices[effectiveIndex]
                     && train.getCurrentStation() == null;
@@ -751,7 +882,7 @@ public final class CreateTrainScheduleServerBridge
      * intermediate stops (e.g. {@code St2_1} and {@code St2_2}) as mirrors of the same station.
      */
     private static boolean[] findTurnaroundApices(List<ScheduledStop> stops, int cycleLen,
-            boolean cyclic, String turnaroundStation) {
+            boolean cyclic, List<String> turnaroundStations) {
         boolean[] apices = new boolean[Math.max(1, cycleLen)];
         if (cycleLen <= 2) {
             for (int i = 0; i < cycleLen; i++) apices[i] = true;
@@ -760,10 +891,18 @@ public final class CreateTrainScheduleServerBridge
         if (!cyclic) {
             apices[0] = true;
             apices[cycleLen - 1] = true;
-            int explicit = namedStopIndex(stops, turnaroundStation);
-            if (explicit > 0 && explicit < cycleLen - 1) {
-                apices[explicit] = true;
-            } else if (sameBaseStation(stops.getFirst().name(), stops.get(cycleLen - 1).name())) {
+            boolean hasExplicit = false;
+            if (turnaroundStations != null) {
+                for (String ts : turnaroundStations) {
+                    int explicit = namedStopIndex(stops, ts);
+                    if (explicit > 0 && explicit < cycleLen - 1) {
+                        apices[explicit] = true;
+                        hasExplicit = true;
+                    }
+                }
+            }
+            if (!hasExplicit && sameBaseStation(stops.getFirst().name(),
+                    stops.get(cycleLen - 1).name())) {
                 int bestPivot = -1;
                 int bestScore = 0;
                 for (int pivot = 1; pivot < cycleLen - 1; pivot++) {
@@ -787,28 +926,36 @@ public final class CreateTrainScheduleServerBridge
             return apices;
         }
 
-        int explicit = namedStopIndex(stops, turnaroundStation);
-        if (explicit >= 0 && explicit < cycleLen) {
-            apices[explicit] = true;
-        }
-        int maxDist = (cycleLen - 1) / 2;
-        int apexCount = 0;
-        int singleApex = -1;
-        for (int i = 0; i < cycleLen; i++) {
-            int score = 0;
-            for (int d = 1; d <= maxDist; d++) {
-                int prev = Math.floorMod(i - d, cycleLen);
-                int next = (i + d) % cycleLen;
-                if (sameBaseStation(stops.get(prev).name(), stops.get(next).name())) {
-                    score++;
-                } else {
-                    break;
+        boolean hasExplicit = false;
+        if (turnaroundStations != null) {
+            for (String ts : turnaroundStations) {
+                int explicit = namedStopIndex(stops, ts);
+                if (explicit >= 0 && explicit < cycleLen) {
+                    apices[explicit] = true;
+                    hasExplicit = true;
                 }
             }
-            if (score > 0) {
-                apices[i] = true;
+        }
+        if (!hasExplicit) {
+            int maxDist = (cycleLen - 1) / 2;
+            for (int i = 0; i < cycleLen; i++) {
+                int score = 0;
+                for (int d = 1; d <= maxDist; d++) {
+                    int prev = Math.floorMod(i - d, cycleLen);
+                    int next = (i + d) % cycleLen;
+                    if (sameBaseStation(stops.get(prev).name(), stops.get(next).name())) {
+                        score++;
+                    } else {
+                        break;
+                    }
+                }
+                if (score > 0) {
+                    apices[i] = true;
+                }
             }
         }
+        int apexCount = 0;
+        int singleApex = -1;
         for (int i = 0; i < cycleLen; i++) {
             if (apices[i]) {
                 apexCount++;
@@ -816,7 +963,13 @@ public final class CreateTrainScheduleServerBridge
             }
         }
         if (apexCount == 1 && singleApex >= 0) {
-            apices[(singleApex + cycleLen / 2) % cycleLen] = true;
+            if (hasExplicit) {
+                // Pair a single user-picked apex (e.g. S10) with schedule index 0 (e.g. S1_1)
+                // rather than the geometric midpoint (apex + cycleLen / 2) % cycleLen.
+                apices[singleApex != 0 ? 0 : cycleLen / 2] = true;
+            } else {
+                apices[(singleApex + cycleLen / 2) % cycleLen] = true;
+            }
         } else if (apexCount == 0) {
             boolean foundPair = false;
             for (int a = 0; a < cycleLen && !foundPair; a++) {
@@ -1012,7 +1165,7 @@ public final class CreateTrainScheduleServerBridge
     }
 
     private static List<String> stopsToTerminus(Train train, String boardStation,
-            RouteEndpoints endpoints, String destination, String turnaroundStation,
+            RouteEndpoints endpoints, String destination, List<String> turnaroundStations,
             java.util.Collection<Train> allTrains) {
         if (train.runtime == null || train.runtime.getSchedule() == null) {
             return destination == null || destination.isBlank() ? List.of() : List.of(destination);
@@ -1032,7 +1185,7 @@ public final class CreateTrainScheduleServerBridge
             int startIndex = (boardIndex >= 0 ? boardIndex : activeIndex) % cycleLen;
 
             boolean[] apices = findTurnaroundApices(scheduledStops, cycleLen, schedule.cyclic,
-                    turnaroundStation);
+                    turnaroundStations);
             int destIdx = startIndex;
             for (int step = 1; step <= cycleLen; step++) {
                 int cand = schedule.cyclic
@@ -1094,7 +1247,8 @@ public final class CreateTrainScheduleServerBridge
 
             List<String> skipped = new ArrayList<>();
             if (allTrains != null) {
-                skipped.addAll(findSkippedStopsFromPeerTrains(fromStop, toStop, allTrains));
+                skipped.addAll(findSkippedStopsFromPeerTrains(train, fromStop, toStop,
+                        prevStation, nextStation, allTrains));
             }
             if (skipped.isEmpty() && train != null && train.graph != null
                     && prevStation != null && nextStation != null) {
@@ -1172,7 +1326,8 @@ public final class CreateTrainScheduleServerBridge
                 || clean.contains("编组");
     }
 
-    private static List<String> findSkippedStopsFromPeerTrains(String fromStop, String toStop,
+    private static List<String> findSkippedStopsFromPeerTrains(Train train, String fromStop,
+            String toStop, GlobalStation fromStation, GlobalStation toStation,
             java.util.Collection<Train> allTrains) {
         List<String> bestSubsequence = List.of();
         for (Train peer : allTrains) {
@@ -1186,7 +1341,9 @@ public final class CreateTrainScheduleServerBridge
                 int cycleLen = effectiveCycleLength(peerStops, schedule.cyclic);
                 if (cycleLen < 3) continue;
                 for (int start = 0; start < cycleLen; start++) {
-                    if (!sameBaseStation(peerStops.get(start).name(), fromStop)) continue;
+                    String peerStart = peerStops.get(start).name();
+                    if (!sameBaseStation(peerStart, fromStop)) continue;
+                    if (!sameDirectionPlatform(peerStart, fromStop)) continue;
                     List<String> between = new ArrayList<>();
                     for (int step = 1; step < cycleLen && step <= 16; step++) {
                         int idx = schedule.cyclic ? (start + step) % cycleLen : start + step;
@@ -1194,7 +1351,10 @@ public final class CreateTrainScheduleServerBridge
                         String candidate = peerStops.get(idx).name();
                         if (sameBaseStation(candidate, fromStop)) break;
                         if (sameBaseStation(candidate, toStop)) {
-                            if (between.size() > bestSubsequence.size()) {
+                            if (sameDirectionPlatform(candidate, toStop)
+                                    && between.size() > bestSubsequence.size()
+                                    && allPhysicallyBetween(train, fromStation, toStation,
+                                            between)) {
                                 bestSubsequence = List.copyOf(between);
                             }
                             break;
@@ -1206,6 +1366,57 @@ public final class CreateTrainScheduleServerBridge
             }
         }
         return bestSubsequence;
+    }
+
+    private static boolean sameDirectionPlatform(String first, String second) {
+        String p1 = extractPlatformSuffix(first);
+        String p2 = extractPlatformSuffix(second);
+        if (p1.isBlank() || p2.isBlank()) return true;
+        return p1.equalsIgnoreCase(p2);
+    }
+
+    private static String extractPlatformSuffix(String stationName) {
+        String stripped = stripDirection(stationName);
+        if (stripped.isBlank()) return "";
+        java.util.regex.Matcher matcher = BASE_PLATFORM_SUFFIX_PATTERN.matcher(stripped);
+        if (matcher.matches()) {
+            for (int g = 2; g <= matcher.groupCount(); g++) {
+                String val = matcher.group(g);
+                if (val != null && !val.isBlank()) return val.trim();
+            }
+        }
+        return "";
+    }
+
+    private static boolean allPhysicallyBetween(Train train, GlobalStation fromStation,
+            GlobalStation toStation, List<String> candidates) {
+        if (candidates.isEmpty() || train == null || train.graph == null
+                || fromStation == null || toStation == null) {
+            return true;
+        }
+        double totalDist = CreateStationPathEstimator.distance(train.graph, fromStation, toStation);
+        if (!Double.isFinite(totalDist) || totalDist <= 1.0D) return true;
+        double tolerance = Math.max(12.0D, totalDist * 0.12D);
+        for (String name : candidates) {
+            GlobalStation mid = CreateStationPathEstimator.resolveNext(
+                    train.graph, name, fromStation);
+            if (mid == null) continue;
+            if (!isPhysicallyBetween(train.graph, fromStation, mid, toStation,
+                    totalDist, tolerance)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isPhysicallyBetween(
+            com.simibubi.create.content.trains.graph.TrackGraph graph,
+            GlobalStation from, GlobalStation mid, GlobalStation to,
+            double totalDist, double tolerance) {
+        double d1 = CreateStationPathEstimator.distance(graph, from, mid);
+        double d2 = CreateStationPathEstimator.distance(graph, mid, to);
+        if (!Double.isFinite(d1) || !Double.isFinite(d2)) return false;
+        return d1 > 0.5D && d2 > 0.5D && (d1 + d2) <= totalDist + tolerance;
     }
 
     private static void addSkippedStop(List<String> stops, String station) {

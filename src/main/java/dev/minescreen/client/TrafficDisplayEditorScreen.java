@@ -68,6 +68,7 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
     private MineScreenEditBox stationTurnaround;
     private Button animationButton;
     private Button fontButton;
+    private Button hideSuffixButton;
     private Button importButton;
     private Button importOverlayButton;
     private Button clearOverlayButton;
@@ -89,6 +90,7 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
     private DisplayBackMode backMode;
     private StationDisplayMode stationMode;
     private TrafficDisplayRole trafficRole;
+    private boolean hideStationSuffix;
     private int page;
     private int left;
     private int top;
@@ -119,6 +121,7 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
         backMode = display.backMode();
         stationMode = display.stationMode(backSide);
         trafficRole = movingEntityId >= 0 ? TrafficDisplayRole.ONBOARD : display.trafficRole();
+        hideStationSuffix = display.hideStationSuffix(backSide);
         boolean legacyTextMode = stationMode == StationDisplayMode.TEXT_SEQUENCE;
         initialTemplateId = legacyTextMode ? "builtin_transit" : display.templateId(backSide);
         initialOverlayTemplateId = legacyTextMode ? display.templateId(backSide)
@@ -228,10 +231,14 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
         backgroundColor = field(left + 24 + half, contentTop, half,
                 "screen.minescreen.text_display.background_color",
                 colorString(initial.backgroundColor(backSide)));
+        int advBtnW = (inner - 8) / 3;
         animationButton = addRenderableWidget(MineScreenButton.create(animationLabel(),
-                button -> cycleAnimation(), left + 16, contentTop + 34, half, 20));
+                button -> cycleAnimation(), left + 16, contentTop + 34, advBtnW, 20));
         fontButton = addRenderableWidget(MineScreenButton.create(fontLabel(),
-                button -> cycleFontSize(), left + 24 + half, contentTop + 34, half, 20));
+                button -> cycleFontSize(), left + 20 + advBtnW, contentTop + 34, advBtnW, 20));
+        hideSuffixButton = addRenderableWidget(MineScreenButton.create(hideSuffixLabel(),
+                button -> toggleHideSuffix(), left + 24 + advBtnW * 2, contentTop + 34,
+                inner - advBtnW * 2 - 8, 20));
 
         int tabWidth = (inner - 8) / 3;
         routeTabButton = addRenderableWidget(MineScreenButton.create(Component.empty(),
@@ -292,7 +299,7 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
             case "screen.minescreen.traffic.template" -> Component.translatable(
                     "screen.minescreen.traffic.hint_template");
             case "screen.minescreen.traffic.quick_line_name" -> Component.literal(
-                    "输入线路名，或选 @train(列车名) / @dest(终点站)");
+                    "输入线路名，或选 @line(配置器线路名) / @train(列车名) / @dest(终点站)");
             case "screen.minescreen.traffic.quick_line_colors" -> Component.literal(
                     "例如: #008542 或 #D22630, #FFB81C");
             default -> Component.empty();
@@ -374,6 +381,8 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
         String query = target.getValue().trim().toLowerCase(Locale.ROOT);
         Map<String, StationSuggestion> values = new LinkedHashMap<>();
         if (target == quickLineName) {
+            addSuggestion(values, "@line",
+                    "@line  ·  使用配置器线路名 (Use Train Line Name)");
             addSuggestion(values, "@train",
                     "@train  ·  显示列车名称 (Use Create Train Name)");
             addSuggestion(values, "@dest",
@@ -657,7 +666,7 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
         stationTurnaround.setWidth(platform ? (panelWidth - 40) / 2 : panelWidth - 32);
         trainType.visible = mapTemplate.visible = advancedPage && platform;
         textColor.visible = backgroundColor.visible = advancedPage;
-        animationButton.visible = fontButton.visible = advancedPage;
+        animationButton.visible = fontButton.visible = hideSuffixButton.visible = advancedPage;
         routeTabButton.setMessage(tabLabel(0, "screen.minescreen.traffic.tab_quick"));
         styleTabButton.setMessage(tabLabel(1, "screen.minescreen.traffic.tab_manual"));
         stationTabButton.setMessage(tabLabel(2, "screen.minescreen.traffic.tab_advanced"));
@@ -1005,6 +1014,17 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
         fontButton.setMessage(fontLabel());
     }
 
+    private void toggleHideSuffix() {
+        hideStationSuffix = !hideStationSuffix;
+        hideSuffixButton.setMessage(hideSuffixLabel());
+    }
+
+    private Component hideSuffixLabel() {
+        return Component.translatable(hideStationSuffix
+                ? "screen.minescreen.traffic.hide_suffix_on"
+                : "screen.minescreen.traffic.hide_suffix_off");
+    }
+
     private void cycleBackMode() {
         backMode = backMode.next();
         backModeButton.setMessage(backModeLabel());
@@ -1173,7 +1193,7 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
                     overlayTemplate.getValue(), foreground, background, animation, 1.0F,
                     fontSize, backSide, backMode,
                     trafficRole, stationMode, savedStationBinding(), trainType.getValue(),
-                    stationTurnaround.getValue(), mapTemplate.getValue()));
+                    stationTurnaround.getValue(), mapTemplate.getValue(), hideStationSuffix));
         } else {
             PacketDistributor.sendToServer(new TrafficDisplayUpdatePayload(
                     minecraft.level.dimension().location(), pos, line.getValue(),
@@ -1182,7 +1202,8 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
                     foreground, background, animation, 1.0F, fontSize, backSide, backMode,
                     trafficRole, stationMode,
                     savedStationBinding(),
-                    trainType.getValue(), stationTurnaround.getValue(), mapTemplate.getValue()));
+                    trainType.getValue(), stationTurnaround.getValue(), mapTemplate.getValue(),
+                    hideStationSuffix));
         }
         if (close) onClose();
         return true;

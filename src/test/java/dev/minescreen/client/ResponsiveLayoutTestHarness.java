@@ -10,10 +10,11 @@ public final class ResponsiveLayoutTestHarness {
         verify(1_280, 720, 1_120, 680);
         verify(854, 480, 1_120, 680);
         verify(427, 240, 1_120, 680);
+        verify(427, 240, 472, 316);
         verify(320, 180, 1_280, 720);
         verify(100, 100, 1_000, 400);
         verify(0, 0, 0, 0);
-        System.out.println("responsiveLayoutTest=passed; viewports=7; pointerRoundTrip=true");
+        System.out.println("responsiveLayoutTest=passed; viewports=8; pointerRoundTrip=true");
     }
 
     private static void verify(int width, int height, int desiredWidth, int desiredHeight) {

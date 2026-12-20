@@ -6,6 +6,13 @@
     "cone":"minescreen:block/screen_face",
     "particle":"#cabinet"
   },
+  "display": {
+    "ground": {"rotation": [0, 0, 0], "translation": [0, 3, 0], "scale": [0.25, 0.25, 0.25]},
+    "fixed": {"rotation": [0, 0, 0], "translation": [0, 0, 0], "scale": [0.5, 0.5, 0.5]},
+    "thirdperson_righthand": {"rotation": [75, 45, 0], "translation": [0, 2.5, 0], "scale": [0.375, 0.375, 0.375]},
+    "firstperson_righthand": {"rotation": [0, 45, 0], "translation": [0, 0, 0], "scale": [0.4, 0.4, 0.4]},
+    "firstperson_lefthand": {"rotation": [0, 225, 0], "translation": [0, 0, 0], "scale": [0.4, 0.4, 0.4]}
+  },
   "elements": [
     {"from":[2,0,3],"to":[14,16,15],"faces":{"north":{"texture":"#front"},"south":{"texture":"#cabinet"},"east":{"texture":"#cabinet"},"west":{"texture":"#cabinet"},"up":{"texture":"#cabinet"},"down":{"texture":"#cabinet"}}},
     {"from":[4,2,2.5],"to":[12,10,3],"faces":{"north":{"texture":"#cone"},"east":{"texture":"#cabinet"},"west":{"texture":"#cabinet"},"up":{"texture":"#cabinet"},"down":{"texture":"#cabinet"}}},

@@ -204,10 +204,25 @@ public final class ClientInput {
         }
     }
 
+    private static boolean holdingTrainConfigurator(Minecraft minecraft) {
+        if (minecraft.player == null) return false;
+        return minecraft.player.getMainHandItem().is(MineScreen.TRAIN_CONFIGURATOR_ITEM.get())
+                || minecraft.player.getOffhandItem().is(MineScreen.TRAIN_CONFIGURATOR_ITEM.get());
+    }
+
     @SubscribeEvent(priority = EventPriority.HIGHEST, receiveCanceled = true)
     public static void onInteraction(InputEvent.InteractionKeyMappingTriggered event) {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.screen != null) {
+            return;
+        }
+        if (event.isUseItem() && holdingTrainConfigurator(minecraft)) {
+            java.util.UUID targetTrain = MovingStructureCompat.findTrainHit();
+            setActive(null);
+            ClientTrainProfileState.requestSync();
+            minecraft.setScreen(new TrainConfiguratorScreen(targetTrain));
+            event.setCanceled(true);
+            event.setSwingHand(false);
             return;
         }
         if (event.isUseItem()) {

@@ -239,7 +239,10 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
             template = TrafficTemplateRepository.Template.BUILTIN;
         }
         TrafficValues values = trafficValues(display, side);
-        int bgColor = template.id().equals("melbourne_metro") ? 0xFF070B10
+        String rawTplId = display.templateId(side) == null ? ""
+                : display.templateId(side).trim().toLowerCase(java.util.Locale.ROOT);
+        int bgColor = (rawTplId.equals("melbourne_metro")
+                || rawTplId.startsWith("melbourne_cabin")) ? 0xFF070B10
                 : template.backgroundColor();
         VertexConsumer background = buffers.getBuffer(RenderType.textBackground());
         solidQuad(background, poseStack.last().pose(),
@@ -285,7 +288,10 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
         if (display.overlayTemplateId(side).isBlank() && template.textSequence().present()) {
             template = TrafficTemplateRepository.Template.BUILTIN;
         }
-        int bgColor = template.id().equals("melbourne_metro") ? 0xFF070B10
+        String rawTplId = display.templateId(side) == null ? ""
+                : display.templateId(side).trim().toLowerCase(java.util.Locale.ROOT);
+        int bgColor = (rawTplId.equals("melbourne_metro")
+                || rawTplId.startsWith("melbourne_cabin")) ? 0xFF070B10
                 : template.backgroundColor();
         solidQuad(buffers.getBuffer(RenderType.textBackground()), poseStack.last().pose(),
                 doorFacePoint(bottomStart, topStart, horizontal, length, 0, 0, outward),
@@ -349,6 +355,12 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
             PoseStack poseStack, MultiBufferSource buffers) {
         MovingStructureCompat.CarriageTrainStatus liveTrain =
                 MovingStructureCompat.carriageTrainStatus(level);
+        dev.minescreen.TrainServiceProfile profile = liveTrain == null
+                ? dev.minescreen.TrainServiceProfile.EMPTY
+                : ClientTrainProfileState.profile(liveTrain.trainId());
+        if (profile.hasLineColor()) {
+            accentColor = profile.lineColor();
+        }
         long etaTicks = liveTrain == null ? -1L : liveTrain.etaTicks();
         double distance = liveTrain == null ? Double.NaN : liveTrain.distance();
         boolean showArrivalBanner = TextDisplayRenderer.shouldShowMelbourneCabinArrivalBanner(
@@ -545,7 +557,7 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
         }
 
         String term = values.destination().isBlank() ? stops.getLast() : values.destination();
-        String patternLabel = TextDisplayRenderer.melbourneStoppingPatternLabel(
+        String patternLabel = TextDisplayRenderer.melbourneStoppingPatternLabel(profile,
                 values.upcomingStops(), values.serviceType(), values.line(), false, false);
         if (patternLabel.equalsIgnoreCase("Stops all stations")) {
             patternLabel = "Stopping all stations";
@@ -798,9 +810,14 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
                     display.notice(side), 0, 0, java.util.List.of(),
                     -1L, -1L, MovingStructureCompat.ArrivalPhase.NO_ROUTE, false, 1.0F);
         }
+        dev.minescreen.TrainServiceProfile profile = ClientTrainProfileState.profile(
+                train.trainId());
+        String directionalLine = profile.lineNameForDestination(train.terminalStation());
+        String defaultLine = !directionalLine.isBlank() ? directionalLine
+                : train.trainName().isBlank() ? display.line(side) : train.trainName();
         if (train.stationName().isBlank()
                 || train.phase() == MovingStructureCompat.ArrivalPhase.NO_ROUTE) {
-            String line = train.trainName().isBlank() ? display.line(side) : train.trainName();
+            String line = defaultLine;
             String status = Component.translatable(train.schedulePresent()
                     ? "screen.minescreen.ceiling.awaiting_route"
                     : "screen.minescreen.ceiling.no_running_schedule").getString();
@@ -816,7 +833,7 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
                     MovingStructureCompat.ArrivalPhase.NO_ROUTE, true,
                     stationTransition(display, side, status));
         }
-        String line = train.trainName().isBlank() ? display.line(side) : train.trainName();
+        String line = defaultLine;
         String eta = formatEta(train);
         String status = switch (train.phase()) {
             case APPROACHING -> Component.translatable(
@@ -1044,7 +1061,20 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
 
     private static String expand(String text, CeilingDisplayBlockEntity display, int side,
             TrafficTemplateRepository.Template template, TrafficValues values) {
+        MovingStructureCompat.CarriageTrainStatus liveTrain =
+                MovingStructureCompat.carriageTrainStatus(display.getLevel());
+        dev.minescreen.TrainServiceProfile profile = liveTrain == null
+                ? dev.minescreen.TrainServiceProfile.EMPTY
+                : ClientTrainProfileState.profile(liveTrain.trainId());
+        String stoppingPattern = TextDisplayRenderer.melbourneStoppingPatternLabel(profile,
+                values.upcomingStops(), values.serviceType(), values.line(), false, false);
+        String resolvedLineName = profile.lineNameForDestination(
+                liveTrain != null ? liveTrain.terminalStation() : values.destination());
         String expanded = text.replace("${line}", values.line())
+                .replace("${line_name}", resolvedLineName.isBlank() ? values.line()
+                        : resolvedLineName)
+                .replace("${train_model}", profile.trainModel())
+                .replace("${stopping_pattern}", stoppingPattern)
                 .replace("${destination}", values.destination())
                 .replace("${current}", "")
                 .replace("${next}", values.nextStop())
@@ -1070,6 +1100,13 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
         }
         if (expanded.contains("${game_time}")) {
             expanded = expanded.replace("${game_time}", gameTime(display.getLevel()));
+        }
+        if (expanded.contains("${attr.")) {
+            for (java.util.Map.Entry<String, String> entry
+                    : profile.customAttributes().entrySet()) {
+                expanded = expanded.replace("${attr." + entry.getKey() + "}", entry.getValue());
+            }
+            expanded = expanded.replaceAll("\\$\\{attr\\.[^}]+\\}", "");
         }
         return TrafficTemplateRepository.completePlaceholders(template, expanded);
     }

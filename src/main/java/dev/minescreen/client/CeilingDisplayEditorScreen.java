@@ -53,6 +53,13 @@ public final class CeilingDisplayEditorScreen extends ResponsiveMineScreen {
     private Button importOverlayButton;
     private Button clearOverlayButton;
     private Button stationAliasButton;
+    private Button stylePresetButton;
+    private static final String[] STYLE_PRESETS = {
+            "builtin_transit",
+            "melbourne_cabin_auto",
+            "melbourne_cabin_next",
+            "melbourne_cabin_map"
+    };
     private int left;
     private int top;
     private int panelWidth;
@@ -135,8 +142,10 @@ public final class CeilingDisplayEditorScreen extends ResponsiveMineScreen {
         String storedOverlay = display.overlayTemplateId(dataSide);
         boolean legacyTextTemplate = storedOverlay.isBlank()
                 && TrafficTemplateRepository.resolve(storedTemplate).textSequence().present();
-        template = field(left + 20 + half, top + 162, half,
+        template = field(left + 20 + half, top + 162, half - 96,
                 legacyTextTemplate ? "builtin_transit" : storedTemplate);
+        stylePresetButton = addRenderableWidget(MineScreenButton.create(stylePresetLabel(),
+                b -> cycleStylePreset(), left + 20 + half + (half - 96) + 4, top + 162, 92, 18));
         notice = field(left + 14, top + 202, half, display.notice(linked ? 0 : side));
         turnaround = field(left + 20 + half, top + 202, half,
                 display.turnaround(linked ? 0 : side));
@@ -159,7 +168,12 @@ public final class CeilingDisplayEditorScreen extends ResponsiveMineScreen {
         clearOverlayButton = addRenderableWidget(MineScreenButton.create(
                 Component.translatable("screen.minescreen.traffic.clear_overlay"),
                 b -> clearOverlay(), left + panelWidth - 92, top + 202, 78, 18));
-        template.setResponder(value -> updateStationAliasButton());
+        template.setResponder(value -> {
+            updateStationAliasButton();
+            if (stylePresetButton != null) {
+                stylePresetButton.setMessage(stylePresetLabel());
+            }
+        });
         addRenderableWidget(MineScreenButton.create(Component.translatable("screen.minescreen.save"),
                 b -> save(false), left + 14, top + 294, half, 20));
         addRenderableWidget(MineScreenButton.create(Component.translatable("gui.cancel"),
@@ -325,7 +339,12 @@ public final class CeilingDisplayEditorScreen extends ResponsiveMineScreen {
         destination.setWidth(half);
         template.setX(left + 20 + half);
         template.setY(top + 82);
-        template.setWidth(half);
+        template.setWidth(half - 96);
+        stylePresetButton.setX(left + 20 + half + (half - 96) + 4);
+        stylePresetButton.setY(top + 82);
+        stylePresetButton.setWidth(92);
+        stylePresetButton.visible = stylePresetButton.active = traffic;
+        stylePresetButton.setMessage(stylePresetLabel());
         notice.setX(left + 14);
         notice.setY(top + 122);
         notice.setWidth(half);
@@ -374,6 +393,39 @@ public final class CeilingDisplayEditorScreen extends ResponsiveMineScreen {
                         Math.min(mapped, total), total)
                 : Component.translatable("screen.minescreen.station_alias.import_first"));
         stationAliasButton.active = mode == CeilingDisplayMode.TRAFFIC && total > 0;
+    }
+
+    private void cycleStylePreset() {
+        if (template == null) return;
+        String current = template.getValue() == null ? ""
+                : template.getValue().trim().toLowerCase(java.util.Locale.ROOT);
+        int nextIdx = 0;
+        for (int i = 0; i < STYLE_PRESETS.length; i++) {
+            if (STYLE_PRESETS[i].equals(current)) {
+                nextIdx = (i + 1) % STYLE_PRESETS.length;
+                break;
+            }
+        }
+        template.setValue(STYLE_PRESETS[nextIdx]);
+        if (stylePresetButton != null) {
+            stylePresetButton.setMessage(stylePresetLabel());
+        }
+    }
+
+    private Component stylePresetLabel() {
+        String current = template == null || template.getValue() == null ? ""
+                : template.getValue().trim().toLowerCase(java.util.Locale.ROOT);
+        return switch (current) {
+            case "", "builtin_transit" ->
+                    Component.translatable("screen.minescreen.ceiling.style.default");
+            case "melbourne_cabin_auto" ->
+                    Component.translatable("screen.minescreen.ceiling.style.melb_auto");
+            case "melbourne_cabin_next" ->
+                    Component.translatable("screen.minescreen.ceiling.style.melb_next");
+            case "melbourne_cabin_map" ->
+                    Component.translatable("screen.minescreen.ceiling.style.melb_map");
+            default -> Component.translatable("screen.minescreen.ceiling.style.custom");
+        };
     }
 
     private void editMedia() {
