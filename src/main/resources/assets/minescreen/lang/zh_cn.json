@@ -600,5 +600,8 @@
   "screen.minescreen.ceiling.style.melb_auto": "样式：墨尔本自动",
   "screen.minescreen.ceiling.style.melb_next": "样式：墨尔本下一站",
   "screen.minescreen.ceiling.style.melb_map": "样式：墨尔本线路图",
-  "screen.minescreen.ceiling.style.custom": "样式：自定义"
+  "screen.minescreen.ceiling.style.custom": "样式：自定义",
+  "screen.minescreen.train_configurator.terminus_names": "双向线路名称（可选，按终点覆盖上方线路名）",
+  "screen.minescreen.train_configurator.terminus_to": "往 %s",
+  "screen.minescreen.train_configurator.circuit_single_name": "环线模式使用上方的单一线路名称。"
 }

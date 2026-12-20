@@ -26,7 +26,7 @@ import net.minecraft.network.chat.Component;
  */
 public final class TrainConfiguratorScreen extends Screen {
     private static final int PANEL_W = 460;
-    private static final int PANEL_H = 266;
+    private static final int PANEL_H = 304;
     private static final int SIDEBAR_W = 132;
 
     private static final int[] COLOR_PRESETS = {
@@ -55,6 +55,9 @@ public final class TrainConfiguratorScreen extends Screen {
     private final List<String> editTurnarounds = new ArrayList<>();
     private final List<TrainServiceProfile.RouteStopEntry> editChain = new ArrayList<>();
     private final Map<String, String> editAttributes = new LinkedHashMap<>();
+    private final Map<String, String> editTerminusNames = new LinkedHashMap<>();
+    private final List<String> activeTermini = new ArrayList<>();
+    private final List<EditBox> terminusBoxes = new ArrayList<>();
 
     // UI state & scroll offsets
     private int trainListScroll = 0;
@@ -105,7 +108,8 @@ public final class TrainConfiguratorScreen extends Screen {
             loadProfile(selectedTrainId);
         } else if (selectedTrainId != null && editLineName.isEmpty() && editLineColor == 0
                 && editTrainModel.isEmpty() && editTurnarounds.isEmpty()
-                && editChain.isEmpty() && editAttributes.isEmpty()) {
+                && editChain.isEmpty() && editAttributes.isEmpty()
+                && editTerminusNames.isEmpty()) {
             loadProfile(selectedTrainId);
         }
 
@@ -140,6 +144,8 @@ public final class TrainConfiguratorScreen extends Screen {
         editChain.addAll(profile.manualRouteChain());
         editAttributes.clear();
         editAttributes.putAll(profile.customAttributes());
+        editTerminusNames.clear();
+        editTerminusNames.putAll(profile.terminusLineNames());
         turnaroundDropdownOpen = false;
         turnaroundScroll = 0;
         chainScroll = 0;
@@ -154,6 +160,15 @@ public final class TrainConfiguratorScreen extends Screen {
             int parsed = parseHexColor(colorHexBox.getValue());
             if (parsed != 0 || colorHexBox.getValue().trim().isEmpty()) {
                 editLineColor = parsed;
+            }
+        }
+        for (int i = 0; i < Math.min(activeTermini.size(), terminusBoxes.size()); i++) {
+            String st = activeTermini.get(i);
+            String val = terminusBoxes.get(i).getValue().trim();
+            if (val.isBlank()) {
+                editTerminusNames.remove(st);
+            } else {
+                editTerminusNames.put(st, val);
             }
         }
     }
@@ -221,6 +236,8 @@ public final class TrainConfiguratorScreen extends Screen {
         chainStationBox = null;
         attrKeyBox = null;
         attrValBox = null;
+        activeTermini.clear();
+        terminusBoxes.clear();
 
         int bodyY = tabY + 26;
         if (activeTab == 0) {
@@ -249,7 +266,7 @@ public final class TrainConfiguratorScreen extends Screen {
         addRenderableWidget(trainModelBox);
 
         // Row 2: Line Color hex + Auto button (+ preset swatches drawn & clicked directly)
-        int colorY = y + 36;
+        int colorY = y + 34;
         colorHexBox = new EditBox(font, contentX, colorY + 11, 74, 16,
                 Component.translatable("screen.minescreen.train_configurator.line_color"));
         colorHexBox.setMaxLength(9);
@@ -270,24 +287,88 @@ public final class TrainConfiguratorScreen extends Screen {
                 }).bounds(contentX + 78, colorY + 10, 40, 18).build());
 
         // Row 3: Stopping Pattern + Circuit / Out-and-Back toggle
-        int patY = colorY + 38;
+        int patY = y + 70;
         patternButton = addRenderableWidget(Button.builder(patternLabel(), btn -> {
             editPattern = editPattern.next();
             btn.setMessage(patternLabel());
         }).bounds(contentX, patY, halfW, 18).build());
 
         circuitButton = addRenderableWidget(Button.builder(circuitLabel(), btn -> {
+            captureCurrentInputs();
             editCircuit = !editCircuit;
-            btn.setMessage(circuitLabel());
+            turnaroundDropdownOpen = false;
+            rebuildWidgetsForTab();
         }).bounds(contentX + halfW + 8, patY, halfW, 18).build());
 
         // Row 4: Turnaround / Apex dropdown button
-        int turnY = patY + 28;
+        int turnY = y + 95;
         turnaroundToggleButton = addRenderableWidget(Button.builder(turnaroundButtonLabel(),
                 btn -> {
                     turnaroundDropdownOpen = !turnaroundDropdownOpen;
                     turnaroundScroll = 0;
                 }).bounds(contentX, turnY + 11, contentW, 18).build());
+
+        // Row 5: Per-Terminus Line Names (Out-and-Back only; Circuit uses single Line Name)
+        if (!editCircuit) {
+            resolveActiveTermini();
+            int termBaseY = y + 144;
+            int shown = Math.min(4, activeTermini.size());
+            for (int i = 0; i < shown; i++) {
+                String station = activeTermini.get(i);
+                int col = i % 2;
+                int row = i / 2;
+                int bx = contentX + col * (halfW + 8);
+                int by = termBaseY + row * 32 + 10;
+                EditBox box = new EditBox(font, bx, by, halfW, 16,
+                        Component.literal(station));
+                box.setMaxLength(TrainServiceProfile.MAX_LINE_NAME_LENGTH);
+                box.setValue(lookupTerminusName(station));
+                addRenderableWidget(box);
+                terminusBoxes.add(box);
+            }
+        }
+    }
+
+    private void resolveActiveTermini() {
+        activeTermini.clear();
+        TrainProfileSyncPayload.TrainSummary summary = selectedSummary();
+        List<String> stops = summary == null ? List.of() : summary.scheduleStops();
+        if (!editTurnarounds.isEmpty()) {
+            if (editTurnarounds.size() == 1 && !stops.isEmpty()
+                    && !stops.getFirst().equalsIgnoreCase(editTurnarounds.getFirst())) {
+                activeTermini.add(stops.getFirst());
+            }
+            for (String t : editTurnarounds) {
+                if (activeTermini.stream().noneMatch(s -> s.equalsIgnoreCase(t))) {
+                    activeTermini.add(t);
+                }
+            }
+        } else if (stops.size() >= 2) {
+            activeTermini.add(stops.getFirst());
+            String opposite = stops.get(stops.size() / 2);
+            if (!opposite.equalsIgnoreCase(stops.getFirst())) {
+                activeTermini.add(opposite);
+            } else if (!stops.getLast().equalsIgnoreCase(stops.getFirst())) {
+                activeTermini.add(stops.getLast());
+            }
+        } else if (stops.size() == 1) {
+            activeTermini.add(stops.getFirst());
+        }
+        for (String existingKey : editTerminusNames.keySet()) {
+            if (activeTermini.size() >= 4) break;
+            if (activeTermini.stream().noneMatch(s -> s.equalsIgnoreCase(existingKey))) {
+                activeTermini.add(existingKey);
+            }
+        }
+    }
+
+    private String lookupTerminusName(String station) {
+        for (Map.Entry<String, String> entry : editTerminusNames.entrySet()) {
+            if (entry.getKey().equalsIgnoreCase(station)) {
+                return entry.getValue();
+            }
+        }
+        return "";
     }
 
     private void buildChainTab(int y) {
@@ -360,7 +441,8 @@ public final class TrainConfiguratorScreen extends Screen {
                 editTrainModel,
                 new LinkedHashMap<>(editAttributes),
                 editCircuit,
-                new ArrayList<>(editChain));
+                new ArrayList<>(editChain),
+                new LinkedHashMap<>(editTerminusNames));
         ClientTrainProfileState.sendUpdate(selectedTrainId, profile);
         statusBanner = Component.translatable(
                 "screen.minescreen.train_configurator.status.saved").getString();
@@ -459,7 +541,7 @@ public final class TrainConfiguratorScreen extends Screen {
             guiGraphics.flush();
             guiGraphics.pose().pushPose();
             guiGraphics.pose().translate(0.0F, 0.0F, 400.0F);
-            renderTurnaroundDropdown(guiGraphics, bodyY + 132, mouseX, mouseY);
+            renderTurnaroundDropdown(guiGraphics, bodyY + 125, mouseX, mouseY);
             guiGraphics.flush();
             guiGraphics.pose().popPose();
         }
@@ -512,7 +594,7 @@ public final class TrainConfiguratorScreen extends Screen {
                 "screen.minescreen.train_configurator.train_model"),
                 contentX + halfW + 8, y, 0xFFAAB8C5, false);
 
-        int colorY = y + 36;
+        int colorY = y + 34;
         guiGraphics.drawString(font, Component.translatable(
                 "screen.minescreen.train_configurator.line_color"),
                 contentX, colorY, 0xFFAAB8C5, false);
@@ -531,12 +613,37 @@ public final class TrainConfiguratorScreen extends Screen {
             guiGraphics.fill(sx, swY, sx + swSize, swY + swSize, COLOR_PRESETS[i]);
         }
 
-        int turnY = colorY + 66;
+        int turnY = y + 95;
         guiGraphics.drawString(font, Component.translatable(
                 "screen.minescreen.train_configurator.turnarounds"),
                 contentX, turnY, 0xFFAAB8C5, false);
         if (turnaroundToggleButton != null) {
             turnaroundToggleButton.setMessage(turnaroundButtonLabel());
+        }
+
+        if (editCircuit) {
+            guiGraphics.drawString(font, Component.translatable(
+                    "screen.minescreen.train_configurator.circuit_single_name"),
+                    contentX, y + 136, 0xFF7B8FA3, false);
+        } else {
+            guiGraphics.drawString(font, Component.translatable(
+                    "screen.minescreen.train_configurator.terminus_names"),
+                    contentX, y + 132, 0xFFAAB8C5, false);
+            int termBaseY = y + 144;
+            int shown = Math.min(4, activeTermini.size());
+            for (int i = 0; i < shown; i++) {
+                String station = activeTermini.get(i);
+                int col = i % 2;
+                int row = i / 2;
+                int bx = contentX + col * (halfW + 8);
+                int by = termBaseY + row * 32;
+                String lbl = Component.translatable(
+                        "screen.minescreen.train_configurator.terminus_to", station).getString();
+                if (font.width(lbl) > halfW) {
+                    lbl = font.plainSubstrByWidth(lbl, halfW - 6) + "..";
+                }
+                guiGraphics.drawString(font, lbl, bx, by, 0xFFCBD5E1, false);
+            }
         }
     }
 
@@ -670,7 +777,7 @@ public final class TrainConfiguratorScreen extends Screen {
         if (button == 0) {
             // 1. Turnaround dropdown (highest z-order)
             if (activeTab == 0 && turnaroundDropdownOpen) {
-                int dropY = panelY + 52 + 132;
+                int dropY = panelY + 52 + 125;
                 TrainProfileSyncPayload.TrainSummary summary = selectedSummary();
                 List<String> stops = summary == null ? List.of() : summary.scheduleStops();
                 int rowH = 16;
@@ -681,11 +788,17 @@ public final class TrainConfiguratorScreen extends Screen {
                     int row = (int) ((mouseY - (dropY + 2)) / rowH);
                     int idx = turnaroundScroll + row;
                     if (idx >= 0 && idx < stops.size()) {
+                        captureCurrentInputs();
                         String stop = stops.get(idx);
                         boolean removed = editTurnarounds.removeIf(s -> s.equalsIgnoreCase(stop));
                         if (!removed && editTurnarounds.size() < TrainServiceProfile.MAX_TURNAROUNDS) {
                             editTurnarounds.add(stop);
                         }
+                        boolean keepOpen = turnaroundDropdownOpen;
+                        int keepScroll = turnaroundScroll;
+                        rebuildWidgetsForTab();
+                        turnaroundDropdownOpen = keepOpen;
+                        turnaroundScroll = keepScroll;
                     }
                     return true;
                 }
@@ -719,7 +832,7 @@ public final class TrainConfiguratorScreen extends Screen {
             // 3. Tab 1 color swatches
             if (activeTab == 0) {
                 int swX = contentX + 124;
-                int swY = panelY + 52 + 36 + 12;
+                int swY = panelY + 52 + 34 + 12;
                 int swSize = 14;
                 for (int i = 0; i < COLOR_PRESETS.length; i++) {
                     int sx = swX + i * (swSize + 3);
@@ -795,7 +908,7 @@ public final class TrainConfiguratorScreen extends Screen {
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
         int delta = scrollY > 0 ? -1 : 1;
         if (activeTab == 0 && turnaroundDropdownOpen) {
-            int dropY = panelY + 52 + 132;
+            int dropY = panelY + 52 + 125;
             if (mouseX >= contentX && mouseX < contentX + contentW && mouseY >= dropY) {
                 turnaroundScroll = Math.max(0, turnaroundScroll + delta);
                 return true;

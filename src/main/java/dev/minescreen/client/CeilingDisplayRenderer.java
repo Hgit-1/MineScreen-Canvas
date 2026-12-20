@@ -812,7 +812,8 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
         }
         dev.minescreen.TrainServiceProfile profile = ClientTrainProfileState.profile(
                 train.trainId());
-        String defaultLine = !profile.lineName().isBlank() ? profile.lineName()
+        String directionalLine = profile.lineNameForDestination(train.terminalStation());
+        String defaultLine = !directionalLine.isBlank() ? directionalLine
                 : train.trainName().isBlank() ? display.line(side) : train.trainName();
         if (train.stationName().isBlank()
                 || train.phase() == MovingStructureCompat.ArrivalPhase.NO_ROUTE) {
@@ -1067,9 +1068,11 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
                 : ClientTrainProfileState.profile(liveTrain.trainId());
         String stoppingPattern = TextDisplayRenderer.melbourneStoppingPatternLabel(profile,
                 values.upcomingStops(), values.serviceType(), values.line(), false, false);
+        String resolvedLineName = profile.lineNameForDestination(
+                liveTrain != null ? liveTrain.terminalStation() : values.destination());
         String expanded = text.replace("${line}", values.line())
-                .replace("${line_name}", profile.lineName().isBlank() ? values.line()
-                        : profile.lineName())
+                .replace("${line_name}", resolvedLineName.isBlank() ? values.line()
+                        : resolvedLineName)
                 .replace("${train_model}", profile.trainModel())
                 .replace("${stopping_pattern}", stoppingPattern)
                 .replace("${destination}", values.destination())

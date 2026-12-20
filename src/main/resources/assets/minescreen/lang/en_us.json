@@ -600,5 +600,8 @@
   "screen.minescreen.ceiling.style.melb_auto": "Style: Melb Auto",
   "screen.minescreen.ceiling.style.melb_next": "Style: Melb Next",
   "screen.minescreen.ceiling.style.melb_map": "Style: Melb Map",
-  "screen.minescreen.ceiling.style.custom": "Style: Custom"
+  "screen.minescreen.ceiling.style.custom": "Style: Custom",
+  "screen.minescreen.train_configurator.terminus_names": "Directional Line Names (optional, overrides Line Name)",
+  "screen.minescreen.train_configurator.terminus_to": "To %s",
+  "screen.minescreen.train_configurator.circuit_single_name": "Circuit loop uses the single Line Name above."
 }

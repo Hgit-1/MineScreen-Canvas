@@ -2296,8 +2296,12 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
         if (dep != null) {
             dev.minescreen.TrainServiceProfile profile =
                     ClientTrainProfileState.profile(dep.trainId());
-            if (!profile.lineName().isBlank()) {
-                return profile.lineName();
+            String directional = profile.lineNameForDestination(dep.destination());
+            if (directional.isBlank()) {
+                directional = profile.lineNameForDestination(fallbackDest);
+            }
+            if (!directional.isBlank()) {
+                return directional;
             }
         }
         return fallbackDest;
@@ -2751,9 +2755,10 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                 }
             }
         }
+        String resolvedLineName = activeProfile.lineNameForDestination(
+                train != null ? train.terminalStation() : destination);
         String expanded = text.replace("${line}", line)
-                .replace("${line_name}", activeProfile.lineName().isBlank() ? line
-                        : activeProfile.lineName())
+                .replace("${line_name}", resolvedLineName.isBlank() ? line : resolvedLineName)
                 .replace("${train_model}", activeProfile.trainModel())
                 .replace("${stopping_pattern}", stoppingPattern)
                 .replace("${destination}", destination)

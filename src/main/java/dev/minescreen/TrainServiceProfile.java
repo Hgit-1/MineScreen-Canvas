@@ -29,7 +29,8 @@ public record TrainServiceProfile(
         String trainModel,
         Map<String, String> customAttributes,
         boolean circuitRoute,
-        List<RouteStopEntry> manualRouteChain) {
+        List<RouteStopEntry> manualRouteChain,
+        Map<String, String> terminusLineNames) {
 
     public static final int MAX_LINE_NAME_LENGTH = 96;
     public static final int MAX_MODEL_LENGTH = 96;
@@ -39,9 +40,29 @@ public record TrainServiceProfile(
     public static final int MAX_ATTR_KEY_LENGTH = 48;
     public static final int MAX_ATTR_VALUE_LENGTH = 128;
     public static final int MAX_ROUTE_CHAIN = 48;
+    public static final int MAX_TERMINUS_NAMES = 16;
+
+    private static final java.util.regex.Pattern PLATFORM_SUFFIX_PATTERN =
+            java.util.regex.Pattern.compile(
+                    "(?iu)^(.+?)(?:[\\s_-]+(?:platform|plat|p|站台)\\s*([0-9]{1,2}[a-z]?)"
+                            + "|[\\s]+([0-9]{1,2})\\s*站台"
+                            + "|[_-]([0-9]{1,2}[a-z]?))$");
 
     public static final TrainServiceProfile EMPTY = new TrainServiceProfile(
-            "", 0, StoppingPattern.AUTO, List.of(), "", Map.of(), false, List.of());
+            "", 0, StoppingPattern.AUTO, List.of(), "", Map.of(), false, List.of(), Map.of());
+
+    public TrainServiceProfile(
+            String lineName,
+            int lineColor,
+            StoppingPattern stoppingPattern,
+            List<String> turnaroundStations,
+            String trainModel,
+            Map<String, String> customAttributes,
+            boolean circuitRoute,
+            List<RouteStopEntry> manualRouteChain) {
+        this(lineName, lineColor, stoppingPattern, turnaroundStations, trainModel,
+                customAttributes, circuitRoute, manualRouteChain, Map.of());
+    }
 
     public static final StreamCodec<RegistryFriendlyByteBuf, TrainServiceProfile> STREAM_CODEC =
             StreamCodec.of(
@@ -90,6 +111,19 @@ public record TrainServiceProfile(
             }
         }
         manualRouteChain = List.copyOf(cleanChain);
+
+        Map<String, String> cleanTermini = new LinkedHashMap<>();
+        if (terminusLineNames != null) {
+            for (Map.Entry<String, String> entry : terminusLineNames.entrySet()) {
+                if (cleanTermini.size() >= MAX_TERMINUS_NAMES) break;
+                String station = sanitize(entry.getKey(), MAX_STATION_LENGTH);
+                String name = sanitize(entry.getValue(), MAX_LINE_NAME_LENGTH);
+                if (!station.isBlank() && !name.isBlank()) {
+                    cleanTermini.put(station, name);
+                }
+            }
+        }
+        terminusLineNames = Collections.unmodifiableMap(cleanTermini);
     }
 
     public boolean isEmpty() {
@@ -100,7 +134,53 @@ public record TrainServiceProfile(
                 && trainModel.isBlank()
                 && customAttributes.isEmpty()
                 && !circuitRoute
-                && manualRouteChain.isEmpty();
+                && manualRouteChain.isEmpty()
+                && terminusLineNames.isEmpty();
+    }
+
+    /**
+     * Resolves the line name for a given destination terminus.
+     *
+     * <p>Circuit routes always use the single main {@link #lineName()}. Out-and-back routes
+     * first look up an exact (case-insensitive) match in {@link #terminusLineNames()}, then a
+     * base-station match (ignoring platform suffixes such as {@code _1} / {@code _2}), and
+     * finally fall back to {@link #lineName()}.</p>
+     */
+    public String lineNameForDestination(String destination) {
+        if (circuitRoute || destination == null || destination.isBlank()
+                || terminusLineNames.isEmpty()) {
+            return lineName;
+        }
+        String trimmed = destination.trim();
+        for (Map.Entry<String, String> entry : terminusLineNames.entrySet()) {
+            if (entry.getKey().equalsIgnoreCase(trimmed) && !entry.getValue().isBlank()) {
+                return entry.getValue();
+            }
+        }
+        String destBase = baseStationName(trimmed);
+        if (!destBase.isBlank()) {
+            for (Map.Entry<String, String> entry : terminusLineNames.entrySet()) {
+                if (baseStationName(entry.getKey()).equalsIgnoreCase(destBase)
+                        && !entry.getValue().isBlank()) {
+                    return entry.getValue();
+                }
+            }
+        }
+        return lineName;
+    }
+
+    private static String baseStationName(String stationName) {
+        if (stationName == null || stationName.isBlank()) return "";
+        String stripped = stationName.replaceAll(
+                "(?iu)\\s*(上行|下行|上り|下り|upbound|downbound)\\s*", "")
+                .replace("[", "").replace("]", "")
+                .replace("【", "").replace("】", "").trim();
+        java.util.regex.Matcher m = PLATFORM_SUFFIX_PATTERN.matcher(stripped);
+        if (m.matches()) {
+            String base = m.group(1).trim();
+            if (!base.isBlank()) return base;
+        }
+        return stripped;
     }
 
     public boolean hasLineColor() {
@@ -149,6 +229,13 @@ public record TrainServiceProfile(
             }
             tag.put("manual_route_chain", chain);
         }
+        if (!terminusLineNames.isEmpty()) {
+            CompoundTag termini = new CompoundTag();
+            for (Map.Entry<String, String> entry : terminusLineNames.entrySet()) {
+                termini.putString(entry.getKey(), entry.getValue());
+            }
+            tag.put("terminus_line_names", termini);
+        }
         return tag;
     }
 
@@ -180,8 +267,15 @@ public record TrainServiceProfile(
                 chain.add(new RouteStopEntry(st, item.getBoolean("skipped")));
             }
         }
+        Map<String, String> termini = new LinkedHashMap<>();
+        if (tag.contains("terminus_line_names", Tag.TAG_COMPOUND)) {
+            CompoundTag tTag = tag.getCompound("terminus_line_names");
+            for (String key : tTag.getAllKeys()) {
+                termini.put(key, tTag.getString(key));
+            }
+        }
         return new TrainServiceProfile(lineName, lineColor, pattern, turnarounds, trainModel,
-                attrs, circuit, chain);
+                attrs, circuit, chain, termini);
     }
 
     public void writeToBuf(RegistryFriendlyByteBuf buf) {
@@ -203,6 +297,11 @@ public record TrainServiceProfile(
         for (RouteStopEntry entry : manualRouteChain) {
             buf.writeUtf(entry.stationName(), MAX_STATION_LENGTH);
             buf.writeBoolean(entry.skipped());
+        }
+        buf.writeVarInt(terminusLineNames.size());
+        for (Map.Entry<String, String> entry : terminusLineNames.entrySet()) {
+            buf.writeUtf(entry.getKey(), MAX_STATION_LENGTH);
+            buf.writeUtf(entry.getValue(), MAX_LINE_NAME_LENGTH);
         }
     }
 
@@ -231,8 +330,15 @@ public record TrainServiceProfile(
             boolean skipped = buf.readBoolean();
             chain.add(new RouteStopEntry(station, skipped));
         }
+        int termCount = Math.max(0, Math.min(MAX_TERMINUS_NAMES, buf.readVarInt()));
+        Map<String, String> termini = new LinkedHashMap<>(termCount);
+        for (int i = 0; i < termCount; i++) {
+            String station = buf.readUtf(MAX_STATION_LENGTH);
+            String name = buf.readUtf(MAX_LINE_NAME_LENGTH);
+            termini.put(station, name);
+        }
         return new TrainServiceProfile(lineName, lineColor, pattern, turnarounds, trainModel,
-                attrs, circuit, chain);
+                attrs, circuit, chain, termini);
     }
 
     private static String sanitize(String value, int maxLength) {

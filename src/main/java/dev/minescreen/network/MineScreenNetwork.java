@@ -17,8 +17,8 @@ import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
 /** Optional stage-5 metadata channel. All registered payloads are state-only, never frame data. */
 public final class MineScreenNetwork {
-    /** Bumped when train profile sync/update/request payloads were added. */
-    public static final String PROTOCOL_VERSION = "14";
+    /** Bumped when TrainServiceProfile gained per-terminus directional line names. */
+    public static final String PROTOCOL_VERSION = "15";
     private static final Set<String> CONTENT_TYPES = Set.of("IDLE", "VIDEO", "WEB", "VNC");
     private static final Map<NavigationKey, Long> LAST_WEB_NAVIGATION = new HashMap<>();
 
