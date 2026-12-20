@@ -26,9 +26,15 @@ public record TrainProfileSyncPayload(
             StreamCodec.of(TrainProfileSyncPayload::encode, TrainProfileSyncPayload::decode);
 
     public TrainProfileSyncPayload {
-        profiles = profiles == null ? Map.of()
-                : Collections.unmodifiableMap(new LinkedHashMap<>(profiles));
-        trains = trains == null ? List.of() : List.copyOf(trains);
+        Map<UUID, TrainServiceProfile> bounded = new LinkedHashMap<>();
+        if (profiles != null) {
+            for (var entry : profiles.entrySet()) {
+                if (bounded.size() == TrainProfilePolicy.MAX_ENTRIES) break;
+                bounded.put(entry.getKey(), entry.getValue());
+            }
+        }
+        profiles = Collections.unmodifiableMap(bounded);
+        trains = trains == null ? List.of() : trains.stream().limit(TrainProfilePolicy.MAX_ENTRIES).toList();
     }
 
     @Override
@@ -45,31 +51,31 @@ public record TrainProfileSyncPayload(
         buf.writeVarInt(payload.trains.size());
         for (TrainSummary train : payload.trains) {
             buf.writeUUID(train.trainId());
-            buf.writeUtf(train.trainName(), 128);
+            buf.writeUtf(train.trainName(), TrainProfilePolicy.MAX_NAME);
             buf.writeVarInt(train.scheduleStops().size());
             for (String stop : train.scheduleStops()) {
-                buf.writeUtf(stop, 128);
+                buf.writeUtf(stop, TrainProfilePolicy.MAX_NAME);
             }
         }
     }
 
     private static TrainProfileSyncPayload decode(RegistryFriendlyByteBuf buf) {
-        int profileCount = Math.max(0, Math.min(2048, buf.readVarInt()));
+        int profileCount = TrainProfilePolicy.count(buf.readVarInt(), TrainProfilePolicy.MAX_ENTRIES);
         Map<UUID, TrainServiceProfile> profiles = new LinkedHashMap<>(profileCount);
         for (int i = 0; i < profileCount; i++) {
             UUID id = buf.readUUID();
             TrainServiceProfile profile = TrainServiceProfile.readFromBuf(buf);
             profiles.put(id, profile);
         }
-        int trainCount = Math.max(0, Math.min(2048, buf.readVarInt()));
+        int trainCount = TrainProfilePolicy.count(buf.readVarInt(), TrainProfilePolicy.MAX_ENTRIES);
         List<TrainSummary> trains = new ArrayList<>(trainCount);
         for (int i = 0; i < trainCount; i++) {
             UUID id = buf.readUUID();
-            String name = buf.readUtf(128);
-            int stopCount = Math.max(0, Math.min(128, buf.readVarInt()));
+            String name = buf.readUtf(TrainProfilePolicy.MAX_NAME);
+            int stopCount = TrainProfilePolicy.count(buf.readVarInt(), TrainProfilePolicy.MAX_STOPS);
             List<String> stops = new ArrayList<>(stopCount);
             for (int s = 0; s < stopCount; s++) {
-                stops.add(buf.readUtf(128));
+                stops.add(buf.readUtf(TrainProfilePolicy.MAX_NAME));
             }
             trains.add(new TrainSummary(id, name, stops));
         }
@@ -79,8 +85,8 @@ public record TrainProfileSyncPayload(
     public record TrainSummary(UUID trainId, String trainName, List<String> scheduleStops) {
         public TrainSummary {
             trainId = trainId == null ? new UUID(0L, 0L) : trainId;
-            trainName = trainName == null ? "" : trainName;
-            scheduleStops = scheduleStops == null ? List.of() : List.copyOf(scheduleStops);
+            trainName = TrainProfilePolicy.name(trainName);
+            scheduleStops = TrainProfilePolicy.stops(scheduleStops);
         }
     }
 }

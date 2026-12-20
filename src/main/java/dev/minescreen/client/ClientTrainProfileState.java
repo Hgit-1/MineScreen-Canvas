@@ -1,7 +1,5 @@
 package dev.minescreen.client;
 
-import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -60,13 +58,7 @@ public final class ClientTrainProfileState {
 
     public static void sendUpdate(UUID trainId, TrainServiceProfile profile) {
         if (trainId == null) return;
-        Map<UUID, TrainServiceProfile> updated = new LinkedHashMap<>(profiles);
-        if (profile == null || profile.isEmpty()) {
-            updated.remove(trainId);
-        } else {
-            updated.put(trainId, profile);
-        }
-        profiles = Collections.unmodifiableMap(updated);
+        // Only a server sync may change the cache. The server can reject this edit.
         ClientPacketListener listener = Minecraft.getInstance().getConnection();
         if (listener != null && NetworkRegistry.hasChannel(listener,
                 TrainProfileUpdatePayload.TYPE.id())) {

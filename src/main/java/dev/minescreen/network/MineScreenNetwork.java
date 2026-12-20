@@ -8,11 +8,14 @@ import java.util.Map;
 
 import dev.minescreen.MineScreen;
 import dev.minescreen.MineScreenConfig;
+import dev.minescreen.compat.CreateTrainScheduleServerCompat;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
+import net.neoforged.neoforge.network.registration.NetworkRegistry;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
 /** Optional stage-5 metadata channel. All registered payloads are state-only, never frame data. */
@@ -21,6 +24,9 @@ public final class MineScreenNetwork {
     public static final String PROTOCOL_VERSION = "15";
     private static final Set<String> CONTENT_TYPES = Set.of("IDLE", "VIDEO", "WEB", "VNC");
     private static final Map<NavigationKey, Long> LAST_WEB_NAVIGATION = new HashMap<>();
+
+    private static final Map<ServerPlayer, Integer> PROFILE_REQUESTS = new java.util.WeakHashMap<>();
+    private static final Map<ServerPlayer, Integer> PROFILE_UPDATES = new java.util.WeakHashMap<>();
 
     private MineScreenNetwork() {
     }
@@ -89,7 +95,8 @@ public final class MineScreenNetwork {
     }
 
     public static void sendTrainProfiles(ServerPlayer player) {
-        if (player == null || player.getServer() == null) return;
+        if (player == null || player.getServer() == null
+                || !NetworkRegistry.hasChannel(player.connection, TrainProfileSyncPayload.TYPE.id())) return;
         PacketDistributor.sendToPlayer(player, buildTrainProfileSync(player.getServer()));
     }
 
@@ -112,7 +119,19 @@ public final class MineScreenNetwork {
         if (!(context.player() instanceof ServerPlayer player) || player.getServer() == null) {
             return;
         }
-        context.reply(buildTrainProfileSync(player.getServer()));
+        if (player.isHolding(MineScreen.TRAIN_CONFIGURATOR_ITEM.get())
+                && allowProfileAction(player, PROFILE_REQUESTS, 20)) {
+            sendTrainProfiles(player);
+        }
+    }
+
+    private static boolean allowProfileAction(ServerPlayer player, Map<ServerPlayer, Integer> last,
+            int interval) {
+        int tick = player.getServer().getTickCount();
+        Integer previous = last.get(player);
+        if (previous != null && tick - previous < interval) return false;
+        last.put(player, tick);
+        return true;
     }
 
     private static void handleTrainProfileUpdate(TrainProfileUpdatePayload payload,
@@ -120,9 +139,23 @@ public final class MineScreenNetwork {
         if (!(context.player() instanceof ServerPlayer player) || player.getServer() == null) {
             return;
         }
-        dev.minescreen.TrainProfileRuntimeData.get(player.getServer())
-                .setProfile(payload.trainId(), payload.profile());
-        PacketDistributor.sendToAllPlayers(buildTrainProfileSync(player.getServer()));
+        if (!allowProfileAction(player, PROFILE_UPDATES, 4)) {
+            player.sendSystemMessage(Component.translatable("screen.minescreen.train_configurator.retry"));
+            return;
+        }
+        if (player.isSpectator() || !player.isHolding(MineScreen.TRAIN_CONFIGURATOR_ITEM.get())
+                || !CreateTrainScheduleServerCompat.mayEditTrain(player, payload.trainId())) {
+            player.sendSystemMessage(Component.translatable("screen.minescreen.train_configurator.denied"));
+            return;
+        }
+        var server = player.getServer();
+        dev.minescreen.TrainProfileRuntimeData.get(server).setProfile(payload.trainId(), payload.profile());
+        var sync = buildTrainProfileSync(server);
+        for (ServerPlayer recipient : server.getPlayerList().getPlayers()) {
+            if (NetworkRegistry.hasChannel(recipient.connection, TrainProfileSyncPayload.TYPE.id())) {
+                PacketDistributor.sendToPlayer(recipient, sync);
+            }
+        }
     }
 
     private static void handleCarriageStatusRequest(CarriageStatusRequestPayload payload,

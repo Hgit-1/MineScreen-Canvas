@@ -40,6 +40,10 @@ public final class CreateTrainScheduleServerCompat {
         return BRIDGE.updateMovingTrafficDisplay(level, player, payload);
     }
 
+    public static boolean mayEditTrain(ServerPlayer player, UUID trainId) {
+        return BRIDGE.mayEditTrain(player, trainId);
+    }
+
     public static void tickServer(MinecraftServer server) {
         BRIDGE.tickServer(server);
     }
@@ -98,6 +102,10 @@ public final class CreateTrainScheduleServerCompat {
 
         boolean updateMovingTrafficDisplay(ServerLevel level, ServerPlayer player,
                 MovingTrafficDisplayUpdatePayload payload);
+
+        default boolean mayEditTrain(ServerPlayer player, UUID trainId) {
+            return false;
+        }
 
         default void tickServer(MinecraftServer server) {
         }

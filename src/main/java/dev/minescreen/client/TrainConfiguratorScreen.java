@@ -13,7 +13,6 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Renderable;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
 /**
@@ -24,7 +23,7 @@ import net.minecraft.network.chat.Component;
  * Tab 2: Manual Route Chain (ordered STOP/SKIP station list with schedule import & reorder).<br>
  * Tab 3: Extra Attributes (extensible key-value metadata exposed as {@code ${attr.<key>}}).</p>
  */
-public final class TrainConfiguratorScreen extends Screen {
+public final class TrainConfiguratorScreen extends ResponsiveMineScreen {
     private static final int PANEL_W = 460;
     private static final int PANEL_H = 304;
     private static final int SIDEBAR_W = 132;
@@ -91,8 +90,10 @@ public final class TrainConfiguratorScreen extends Screen {
 
     @Override
     protected void init() {
-        panelX = (width - PANEL_W) / 2;
-        panelY = (height - PANEL_H) / 2;
+        if (lineNameBox != null) captureCurrentInputs();
+        configureResponsiveLayout(PANEL_W + 12, PANEL_H + 12);
+        panelX = (layoutWidth() - PANEL_W) / 2;
+        panelY = (layoutHeight() - PANEL_H) / 2;
         contentX = panelX + SIDEBAR_W + 10;
         contentW = PANEL_W - SIDEBAR_W - 18;
 
@@ -132,7 +133,10 @@ public final class TrainConfiguratorScreen extends Screen {
     }
 
     private void loadProfile(UUID trainId) {
-        TrainServiceProfile profile = ClientTrainProfileState.profile(trainId);
+        loadDraft(ClientTrainProfileState.profile(trainId));
+    }
+
+    private void loadDraft(TrainServiceProfile profile) {
         editLineName = profile.lineName();
         editTrainModel = profile.trainModel();
         editLineColor = profile.lineColor();
@@ -217,7 +221,7 @@ public final class TrainConfiguratorScreen extends Screen {
                     if (selectedTrainId != null) {
                         ClientTrainProfileState.sendUpdate(selectedTrainId,
                                 TrainServiceProfile.EMPTY);
-                        loadProfile(selectedTrainId);
+                        loadDraft(TrainServiceProfile.EMPTY);
                         statusBanner = Component.translatable(
                                 "screen.minescreen.train_configurator.status.reset").getString();
                         rebuildWidgetsForTab();
@@ -491,6 +495,11 @@ public final class TrainConfiguratorScreen extends Screen {
         // so blur is never applied twice over our text.
         renderBackground(guiGraphics, mouseX, mouseY, partialTick);
 
+        renderResponsive(guiGraphics, mouseX, mouseY, partialTick,
+                (x, y, tick) -> renderPanel(guiGraphics, x, y, tick));
+    }
+
+    private void renderPanel(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
         // Main outer frame
         guiGraphics.fill(panelX - 1, panelY - 1, panelX + PANEL_W + 1, panelY + PANEL_H + 1,
                 0xFF3A4452);
@@ -514,7 +523,8 @@ public final class TrainConfiguratorScreen extends Screen {
                 : selectedTrainId != null ? selectedTrainId.toString().substring(0, 8)
                 : Component.translatable("screen.minescreen.train_configurator.no_train")
                         .getString();
-        guiGraphics.drawString(font, headerName, contentX, panelY + 8, 0xFFFFFFFF, false);
+        guiGraphics.drawString(font, font.plainSubstrByWidth(headerName,
+                contentW - font.width(statusBanner) - 6), contentX, panelY + 8, 0xFFFFFFFF, false);
         if (!statusBanner.isEmpty()) {
             int sw = font.width(statusBanner);
             guiGraphics.drawString(font, statusBanner, contentX + contentW - sw, panelY + 8,
@@ -773,7 +783,9 @@ public final class TrainConfiguratorScreen extends Screen {
     }
 
     @Override
-    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+    public boolean mouseClicked(double x, double y, int button) {
+        double mouseX = logicalMouseX(x);
+        double mouseY = logicalMouseY(y);
         if (button == 0) {
             // 1. Turnaround dropdown (highest z-order)
             if (activeTab == 0 && turnaroundDropdownOpen) {
@@ -901,11 +913,13 @@ public final class TrainConfiguratorScreen extends Screen {
                 }
             }
         }
-        return super.mouseClicked(mouseX, mouseY, button);
+        return super.mouseClicked(x, y, button);
     }
 
     @Override
-    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+    public boolean mouseScrolled(double x, double y, double scrollX, double scrollY) {
+        double mouseX = logicalMouseX(x);
+        double mouseY = logicalMouseY(y);
         int delta = scrollY > 0 ? -1 : 1;
         if (activeTab == 0 && turnaroundDropdownOpen) {
             int dropY = panelY + 52 + 125;
@@ -926,7 +940,7 @@ public final class TrainConfiguratorScreen extends Screen {
             attrScroll = Math.max(0, attrScroll + delta);
             return true;
         }
-        return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
+        return super.mouseScrolled(x, y, scrollX, scrollY);
     }
 
     @Override

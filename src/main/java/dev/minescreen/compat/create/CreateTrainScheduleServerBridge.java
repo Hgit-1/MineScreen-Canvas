@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 import com.simibubi.create.Create;
 import com.simibubi.create.content.contraptions.AbstractContraptionEntity;
@@ -31,6 +32,7 @@ import dev.minescreen.network.CarriageStatusPayload;
 import dev.minescreen.network.MovingCeilingDisplayStatePayload;
 import dev.minescreen.network.MovingCeilingDisplayUpdatePayload;
 import dev.minescreen.network.MovingTrafficDisplayUpdatePayload;
+import dev.minescreen.network.TrainProfilePolicy;
 import dev.minescreen.network.TrainProfileSyncPayload;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -256,6 +258,16 @@ public final class CreateTrainScheduleServerBridge
     @Override
     public void tickServer(MinecraftServer server) {
         CreateTrainSegmentLearningService.tick(server);
+    }
+
+    @Override
+    public boolean mayEditTrain(ServerPlayer player, UUID trainId) {
+        if (Create.RAILWAYS == null || player.getServer() == null) return false;
+        GlobalRailwayManager railways = Create.RAILWAYS.sided(player.getServer().overworld());
+        if (railways == null || railways.trains == null) return false;
+        Train train = railways.trains.get(trainId);
+        return train != null && !train.invalid && TrainProfilePolicy.mayEdit(
+                player.getUUID(), train.owner, player.hasPermissions(2));
     }
 
     @Override
