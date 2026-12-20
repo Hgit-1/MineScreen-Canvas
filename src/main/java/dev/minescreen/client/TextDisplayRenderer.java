@@ -255,7 +255,23 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
         draw(line, 0.0F, (logicalHeight - font.lineHeight) * 0.5F, color, poseStack, buffers);
     }
 
+    private static boolean currentHideStationSuffix;
+
     private void renderTraffic(TextDisplayBlockEntity display, boolean backSide, int color,
+            float sizeFactor, int canvasWidth, int canvasHeight,
+            TrafficTemplateRepository.Template template, PoseStack poseStack,
+            MultiBufferSource buffers) {
+        boolean previousHideSuffix = currentHideStationSuffix;
+        currentHideStationSuffix = display.hideStationSuffix(backSide);
+        try {
+            renderTrafficBody(display, backSide, color, sizeFactor, canvasWidth, canvasHeight,
+                    template, poseStack, buffers);
+        } finally {
+            currentHideStationSuffix = previousHideSuffix;
+        }
+    }
+
+    private void renderTrafficBody(TextDisplayBlockEntity display, boolean backSide, int color,
             float sizeFactor, int canvasWidth, int canvasHeight,
             TrafficTemplateRepository.Template template, PoseStack poseStack,
             MultiBufferSource buffers) {
@@ -480,10 +496,10 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
             MovingStructureCompat.CarriageTrainStatus train, int width, int height, int color,
             PoseStack poseStack, MultiBufferSource buffers) {
         String templateId = display.templateId(backSide);
-        String nextStation = TrafficTemplateRepository.mappedStationName(templateId,
-                train.stationName());
-        String destination = TrafficTemplateRepository.mappedStationName(templateId,
-                train.terminalStation());
+        String nextStation = applyStationSuffixRule(TrafficTemplateRepository.mappedStationName(
+                templateId, train.stationName()));
+        String destination = applyStationSuffixRule(TrafficTemplateRepository.mappedStationName(
+                templateId, train.terminalStation()));
         if (internalLoopMarker(destination)) destination = "";
         String service = train.serviceType();
         String trainName = train.trainName();
@@ -549,8 +565,8 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                 Math.max(50, height - 25), 1.0D, 0xFF4B5968);
         List<String> stops = train.upcomingStops().stream()
                 .filter(stop -> !isSkippedStopEntry(stop))
-                .map(stop -> TrafficTemplateRepository.mappedStationName(
-                        templateId, stripSkippedPrefix(stop)))
+                .map(stop -> applyStationSuffixRule(TrafficTemplateRepository.mappedStationName(
+                        templateId, stripSkippedPrefix(stop))))
                 .filter(stop -> !stop.isBlank()).limit(6).toList();
         String footer = stops.isEmpty() ? ""
                 : Component.translatable("screen.minescreen.carriage_info.stops_at",
@@ -1376,6 +1392,7 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
         }
 
         int numCols = logicalWidth >= 300 ? 4 : logicalWidth >= 200 ? 3 : 2;
+        if (logicalWidth >= 200 && stops.size() > 12) numCols = 4;
         if (stops.size() <= 8) numCols = Math.min(numCols, 2);
         float gridTop = dividerY;
         float gridBottom = bottomTop - 2.0F;
@@ -1387,7 +1404,7 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
             // 1-block-tall screen (e.g. 1x2 landscape): cap at 4 rows per column with larger text
             // so stations 5..8 wrap onto the 2nd column and stay clearly legible from afar.
             maxRowsPerCol = 4;
-            stopScale = stops.size() <= 4 ? 0.78F : 0.72F;
+            stopScale = numCols >= 4 ? 0.64F : stops.size() <= 4 ? 0.78F : 0.72F;
         } else {
             // 2+-block-tall screen (e.g. 1x2 portrait or 2x2): wrap after 6-8 rows
             maxRowsPerCol = stops.size() <= 10 ? 5 : stops.size() <= 14 ? 7 : 8;
@@ -2360,11 +2377,22 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
         return conciseStation(from) + " → " + conciseStation(to);
     }
 
+    private static String applyStationSuffixRule(String value) {
+        if (!currentHideStationSuffix || value == null) return value == null ? "" : value;
+        int idx = value.lastIndexOf('_');
+        if (idx > 0) {
+            String prefix = value.substring(0, idx).trim();
+            if (!prefix.isEmpty()) return prefix;
+        }
+        return value;
+    }
+
     private static String conciseStation(String value) {
-        return stripSkippedPrefix(value)
+        String cleaned = stripSkippedPrefix(value)
                 .replaceAll("(?iu)\\s*(上行|下行|上り|下り|upbound|downbound)\\s*", "")
                 .replace("[", "").replace("]", "").replace("【", "").replace("】", "")
                 .trim();
+        return applyStationSuffixRule(cleaned);
     }
 
     /** Keeps the complete train name while avoiding a duplicated "普通 普通 C-1" label. */
@@ -2654,11 +2682,11 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
             serviceType = train.serviceType();
             stoppingPattern = melbourneStoppingPatternLabel(activeProfile, train.upcomingStops(),
                     train.serviceType(), train.trainName(), false, false);
-            destination = TrafficTemplateRepository.mappedStationName(template.id(),
-                    train.terminalStation());
+            destination = applyStationSuffixRule(TrafficTemplateRepository.mappedStationName(
+                    template.id(), train.terminalStation()));
             if (internalLoopMarker(destination)) destination = "";
-            next = TrafficTemplateRepository.mappedStationName(template.id(),
-                    train.stationName());
+            next = applyStationSuffixRule(TrafficTemplateRepository.mappedStationName(
+                    template.id(), train.stationName()));
             eta = movingEta(train);
             status = train.phase().name();
             carriageNumber = train.carriageNumber() <= 0 ? ""
@@ -2667,8 +2695,8 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                     : Integer.toString(train.carriageCount());
             upcoming = train.upcomingStops().stream()
                     .filter(stop -> !isSkippedStopEntry(stop))
-                    .map(stop -> TrafficTemplateRepository.mappedStationName(
-                            template.id(), stripSkippedPrefix(stop)))
+                    .map(stop -> applyStationSuffixRule(TrafficTemplateRepository.mappedStationName(
+                            template.id(), stripSkippedPrefix(stop))))
                     .filter(stop -> !stop.isBlank()).collect(java.util.stream.Collectors
                             .joining(" · "));
             arrivalTime = expectedArrivalTime(display.getLevel(), train);
@@ -2683,8 +2711,8 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                                     display.stationTurnaroundName(backSide)), 4);
             CreateTrainScheduleService.Snapshot snapshot = resolved.snapshot();
             if (!snapshot.stationName().isBlank()) {
-                current = TrafficTemplateRepository.mappedStationName(template.id(),
-                        snapshot.stationName());
+                current = applyStationSuffixRule(TrafficTemplateRepository.mappedStationName(
+                        template.id(), snapshot.stationName()));
             }
             if (!snapshot.departures().isEmpty()) {
                 CreateTrainScheduleService.Departure first = snapshot.departures().getFirst();
@@ -2696,8 +2724,8 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                         first.loop(), false);
                 if (!trainName.isBlank()) line = trainName;
                 if (!first.destination().isBlank()) {
-                    destination = TrafficTemplateRepository.mappedStationName(template.id(),
-                            first.destination());
+                    destination = applyStationSuffixRule(TrafficTemplateRepository.mappedStationName(
+                            template.id(), first.destination()));
                 }
                 carriageCount = first.carriageCount() <= 0 ? ""
                         : Integer.toString(first.carriageCount());

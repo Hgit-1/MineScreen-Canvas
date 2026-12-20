@@ -408,7 +408,8 @@ public final class MineScreenNetwork {
                         payload.stationBindingName(),
                         payload.stationTurnaroundName(), payload.stationTrainType(),
                         payload.stationMapTemplateId(), payload.textColor(), payload.backgroundColor(),
-                        payload.animation(), payload.speed(), payload.fontSize(), player.getUUID());
+                        payload.animation(), payload.speed(), payload.fontSize(),
+                        payload.hideStationSuffix(), player.getUUID());
             }
         }
     }

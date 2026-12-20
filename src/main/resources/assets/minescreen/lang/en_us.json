@@ -593,5 +593,7 @@
   "screen.minescreen.train_configurator.save": "Save",
   "screen.minescreen.train_configurator.reset": "Reset",
   "screen.minescreen.train_configurator.status.saved": "Saved",
-  "screen.minescreen.train_configurator.status.reset": "Reset"
+  "screen.minescreen.train_configurator.status.reset": "Reset",
+  "screen.minescreen.traffic.hide_suffix_off": "Hide _ Suffix: OFF",
+  "screen.minescreen.traffic.hide_suffix_on": "Hide _ Suffix: ON"
 }

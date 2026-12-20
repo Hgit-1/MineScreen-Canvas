@@ -67,6 +67,8 @@ public final class TextDisplayBlockEntity extends BlockEntity {
     private String backStationTrainType = "";
     private String backStationMapTemplateId = "builtin_transit";
     private TrafficDisplayRole trafficRole = TrafficDisplayRole.PLATFORM;
+    private boolean hideStationSuffix = false;
+    private boolean backHideStationSuffix = false;
     private long animationStartGameTime;
     private long backAnimationStartGameTime;
     @Nullable
@@ -168,6 +170,11 @@ public final class TextDisplayBlockEntity extends BlockEntity {
         return owner;
     }
 
+    public boolean hideStationSuffix(boolean back) {
+        return back && backMode == DisplayBackMode.INDEPENDENT
+                ? backHideStationSuffix : hideStationSuffix;
+    }
+
     public void setOwnerIfAbsent(UUID playerId) {
         if (owner == null) {
             owner = playerId;
@@ -261,6 +268,21 @@ public final class TextDisplayBlockEntity extends BlockEntity {
             String stationBindingName, String stationTurnaroundName, String stationTrainType,
             String stationMapTemplateId, int textColor, int backgroundColor,
             TextDisplayAnimation animation, float speed, int fontSize, UUID editor) {
+        applyTrafficServerUpdate(back, backMode, line, destination, currentStop, nextStop, eta,
+                status, templateId, overlayTemplateId, trafficRole, stationMode,
+                stationBindingName, stationTurnaroundName, stationTrainType, stationMapTemplateId,
+                textColor, backgroundColor, animation, speed, fontSize,
+                back ? backHideStationSuffix : hideStationSuffix, editor);
+    }
+
+    public void applyTrafficServerUpdate(boolean back, DisplayBackMode backMode, String line,
+            String destination, String currentStop, String nextStop, String eta, String status,
+            String templateId, String overlayTemplateId, TrafficDisplayRole trafficRole,
+            StationDisplayMode stationMode,
+            String stationBindingName, String stationTurnaroundName, String stationTrainType,
+            String stationMapTemplateId, int textColor, int backgroundColor,
+            TextDisplayAnimation animation, float speed, int fontSize,
+            boolean hideStationSuffix, UUID editor) {
         this.trafficRole = trafficRole == null ? TrafficDisplayRole.PLATFORM : trafficRole;
         if (back) {
             this.backTrafficLine = line;
@@ -277,6 +299,7 @@ public final class TextDisplayBlockEntity extends BlockEntity {
                     ? "" : stationTurnaroundName;
             this.backStationTrainType = stationTrainType == null ? "" : stationTrainType;
             this.backStationMapTemplateId = stationMapTemplateId == null ? "builtin_transit" : stationMapTemplateId;
+            this.backHideStationSuffix = hideStationSuffix;
         } else {
             this.trafficLine = line;
             this.trafficDestination = destination;
@@ -292,6 +315,7 @@ public final class TextDisplayBlockEntity extends BlockEntity {
                     ? "" : stationTurnaroundName;
             this.stationTrainType = stationTrainType == null ? "" : stationTrainType;
             this.stationMapTemplateId = stationMapTemplateId == null ? "builtin_transit" : stationMapTemplateId;
+            this.hideStationSuffix = hideStationSuffix;
         }
         applyServerUpdate(back, backMode, destination, textColor, backgroundColor, animation, speed,
                 fontSize, editor);
@@ -365,6 +389,8 @@ public final class TextDisplayBlockEntity extends BlockEntity {
         tag.putString("back_station_train_type", backStationTrainType);
         tag.putString("back_station_map_template", backStationMapTemplateId);
         tag.putString("traffic_role", trafficRole.name());
+        tag.putBoolean("hide_station_suffix", hideStationSuffix);
+        tag.putBoolean("back_hide_station_suffix", backHideStationSuffix);
         tag.putLong("animation_start", animationStartGameTime);
         tag.putLong("back_animation_start", backAnimationStartGameTime);
         if (owner != null) {
@@ -446,6 +472,8 @@ public final class TextDisplayBlockEntity extends BlockEntity {
         backStationMapTemplateId = readTrafficField(tag, "back_station_map_template", backStationMapTemplateId);
         try { trafficRole = TrafficDisplayRole.valueOf(tag.getString("traffic_role")); }
         catch (IllegalArgumentException ignored) { trafficRole = TrafficDisplayRole.PLATFORM; }
+        hideStationSuffix = tag.getBoolean("hide_station_suffix");
+        backHideStationSuffix = tag.getBoolean("back_hide_station_suffix");
         animationStartGameTime = tag.getLong("animation_start");
         backAnimationStartGameTime = tag.getLong("back_animation_start");
         owner = tag.hasUUID("owner") ? tag.getUUID("owner") : null;

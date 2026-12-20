@@ -435,6 +435,7 @@ public final class CreateTrainScheduleServerBridge
         tag.putString(prefix + "station_turnaround_name", payload.stationTurnaroundName());
         tag.putString(prefix + "station_train_type", payload.stationTrainType());
         tag.putString(prefix + "station_map_template", payload.stationMapTemplateId());
+        tag.putBoolean(prefix + "hide_station_suffix", payload.hideStationSuffix());
         if (!tag.hasUUID("owner")) tag.putUUID("owner", editor);
     }
 

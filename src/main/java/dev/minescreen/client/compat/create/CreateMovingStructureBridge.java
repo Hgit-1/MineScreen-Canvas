@@ -546,7 +546,8 @@ public final class CreateMovingStructureBridge implements MovingStructureCompat.
                         payload.stationTurnaroundName(), payload.stationTrainType(),
                         payload.stationMapTemplateId(), payload.textColor(),
                         payload.backgroundColor(), payload.animation(), payload.speed(),
-                        payload.fontSize(), Minecraft.getInstance().player == null
+                        payload.fontSize(), payload.hideStationSuffix(),
+                        Minecraft.getInstance().player == null
                                 ? null : Minecraft.getInstance().player.getUUID());
             }
         }

@@ -19,7 +19,8 @@ public record TrafficDisplayUpdatePayload(ResourceLocation dimension, BlockPos p
         TextDisplayAnimation animation,
         float speed, int fontSize, boolean backSide, DisplayBackMode backMode,
         TrafficDisplayRole trafficRole, StationDisplayMode stationMode, String stationBindingName,
-        String stationTrainType, String stationTurnaroundName, String stationMapTemplateId)
+        String stationTrainType, String stationTurnaroundName, String stationMapTemplateId,
+        boolean hideStationSuffix)
         implements CustomPacketPayload {
     public static final Type<TrafficDisplayUpdatePayload> TYPE = new Type<>(
             ResourceLocation.fromNamespaceAndPath(MineScreen.MOD_ID, "traffic_display_update"));
@@ -52,6 +53,7 @@ public record TrafficDisplayUpdatePayload(ResourceLocation dimension, BlockPos p
         buffer.writeUtf(payload.stationTurnaroundName,
                 TextDisplayBlockEntity.MAX_TRAFFIC_FIELD_LENGTH);
         buffer.writeUtf(payload.stationMapTemplateId, TextDisplayBlockEntity.MAX_TRAFFIC_FIELD_LENGTH);
+        buffer.writeBoolean(payload.hideStationSuffix);
     }
 
     private static TrafficDisplayUpdatePayload decode(RegistryFriendlyByteBuf buffer) {
@@ -71,7 +73,8 @@ public record TrafficDisplayUpdatePayload(ResourceLocation dimension, BlockPos p
                 buffer.readUtf(TextDisplayBlockEntity.MAX_TRAFFIC_FIELD_LENGTH),
                 buffer.readUtf(TextDisplayBlockEntity.MAX_TRAFFIC_FIELD_LENGTH),
                 buffer.readUtf(TextDisplayBlockEntity.MAX_TRAFFIC_FIELD_LENGTH),
-                buffer.readUtf(TextDisplayBlockEntity.MAX_TRAFFIC_FIELD_LENGTH));
+                buffer.readUtf(TextDisplayBlockEntity.MAX_TRAFFIC_FIELD_LENGTH),
+                buffer.readBoolean());
     }
 
     @Override

@@ -593,5 +593,7 @@
   "screen.minescreen.train_configurator.save": "保存",
   "screen.minescreen.train_configurator.reset": "重置",
   "screen.minescreen.train_configurator.status.saved": "已保存",
-  "screen.minescreen.train_configurator.status.reset": "已重置"
+  "screen.minescreen.train_configurator.status.reset": "已重置",
+  "screen.minescreen.traffic.hide_suffix_off": "隐藏 _ 后缀：关",
+  "screen.minescreen.traffic.hide_suffix_on": "隐藏 _ 后缀：开"
 }
