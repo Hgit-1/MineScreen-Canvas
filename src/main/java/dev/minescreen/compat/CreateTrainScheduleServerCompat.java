@@ -44,6 +44,11 @@ public final class CreateTrainScheduleServerCompat {
         BRIDGE.tickServer(server);
     }
 
+    public static List<dev.minescreen.network.TrainProfileSyncPayload.TrainSummary> listTrains(
+            MinecraftServer server) {
+        return BRIDGE.listTrains(server);
+    }
+
     private static Bridge loadBridge() {
         if (!ModList.get().isLoaded("create")) return Bridge.NONE;
         try {
@@ -95,6 +100,11 @@ public final class CreateTrainScheduleServerCompat {
                 MovingTrafficDisplayUpdatePayload payload);
 
         default void tickServer(MinecraftServer server) {
+        }
+
+        default List<dev.minescreen.network.TrainProfileSyncPayload.TrainSummary> listTrains(
+                MinecraftServer server) {
+            return List.of();
         }
     }
 

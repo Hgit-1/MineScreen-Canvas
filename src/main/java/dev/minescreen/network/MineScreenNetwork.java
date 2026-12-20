@@ -17,8 +17,8 @@ import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
 /** Optional stage-5 metadata channel. All registered payloads are state-only, never frame data. */
 public final class MineScreenNetwork {
-    /** Bumped when traffic_display_update gained the persisted PLATFORM/ONBOARD role. */
-    public static final String PROTOCOL_VERSION = "13";
+    /** Bumped when train profile sync/update/request payloads were added. */
+    public static final String PROTOCOL_VERSION = "14";
     private static final Set<String> CONTENT_TYPES = Set.of("IDLE", "VIDEO", "WEB", "VNC");
     private static final Map<NavigationKey, Long> LAST_WEB_NAVIGATION = new HashMap<>();
 
@@ -78,6 +78,51 @@ public final class MineScreenNetwork {
                 MineScreenNetwork::handleCarriageStatusRequest);
         registrar.playToClient(CarriageStatusPayload.TYPE, CarriageStatusPayload.STREAM_CODEC,
                 MineScreenNetwork::handleCarriageStatus);
+        registrar.playToClient(TrainProfileSyncPayload.TYPE, TrainProfileSyncPayload.STREAM_CODEC,
+                MineScreenNetwork::handleTrainProfileSync);
+        registrar.playToServer(TrainProfileUpdatePayload.TYPE,
+                TrainProfileUpdatePayload.STREAM_CODEC,
+                MineScreenNetwork::handleTrainProfileUpdate);
+        registrar.playToServer(TrainProfileRequestPayload.TYPE,
+                TrainProfileRequestPayload.STREAM_CODEC,
+                MineScreenNetwork::handleTrainProfileRequest);
+    }
+
+    public static void sendTrainProfiles(ServerPlayer player) {
+        if (player == null || player.getServer() == null) return;
+        PacketDistributor.sendToPlayer(player, buildTrainProfileSync(player.getServer()));
+    }
+
+    private static TrainProfileSyncPayload buildTrainProfileSync(
+            net.minecraft.server.MinecraftServer server) {
+        var profiles = dev.minescreen.TrainProfileRuntimeData.get(server).allProfiles();
+        var trains = dev.minescreen.compat.CreateTrainScheduleServerCompat.listTrains(server);
+        return new TrainProfileSyncPayload(profiles, trains);
+    }
+
+    private static void handleTrainProfileSync(TrainProfileSyncPayload payload,
+            net.neoforged.neoforge.network.handling.IPayloadContext context) {
+        if (FMLEnvironment.dist.isClient()) {
+            dev.minescreen.client.ClientTrainProfileState.accept(payload);
+        }
+    }
+
+    private static void handleTrainProfileRequest(TrainProfileRequestPayload payload,
+            net.neoforged.neoforge.network.handling.IPayloadContext context) {
+        if (!(context.player() instanceof ServerPlayer player) || player.getServer() == null) {
+            return;
+        }
+        context.reply(buildTrainProfileSync(player.getServer()));
+    }
+
+    private static void handleTrainProfileUpdate(TrainProfileUpdatePayload payload,
+            net.neoforged.neoforge.network.handling.IPayloadContext context) {
+        if (!(context.player() instanceof ServerPlayer player) || player.getServer() == null) {
+            return;
+        }
+        dev.minescreen.TrainProfileRuntimeData.get(player.getServer())
+                .setProfile(payload.trainId(), payload.profile());
+        PacketDistributor.sendToAllPlayers(buildTrainProfileSync(player.getServer()));
     }
 
     private static void handleCarriageStatusRequest(CarriageStatusRequestPayload payload,

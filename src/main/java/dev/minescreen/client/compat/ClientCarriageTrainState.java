@@ -53,7 +53,7 @@ public final class ClientCarriageTrainState {
         long eta = value.phase() == MovingStructureCompat.ArrivalPhase.WAITING_SIGNAL
                 ? value.etaTicks() : EtaTimeline.remaining(cached.arrivalAt(), now);
         long dwell = age(value.dwellTicks(), elapsed);
-        return new MovingStructureCompat.CarriageTrainStatus(value.trainName(),
+        return new MovingStructureCompat.CarriageTrainStatus(trainId, value.trainName(),
                 value.serviceType(), value.stationName(), value.terminalStation(),
                 value.carriageCount(), fallback == null ? value.carriageNumber()
                         : fallback.carriageNumber(),
@@ -98,10 +98,10 @@ public final class ClientCarriageTrainState {
                 eta = EtaTimeline.remaining(arrivalAt, now);
             }
         }
-        var value = new MovingStructureCompat.CarriageTrainStatus(payload.trainName(),
-                payload.serviceType(), payload.stationName(), payload.terminalStation(),
-                payload.carriageCount(), 0, payload.upcomingStops(), eta, payload.distance(), phase,
-                dwell, payload.schedulePresent());
+        var value = new MovingStructureCompat.CarriageTrainStatus(payload.trainId(),
+                payload.trainName(), payload.serviceType(), payload.stationName(),
+                payload.terminalStation(), payload.carriageCount(), 0, payload.upcomingStops(),
+                eta, payload.distance(), phase, dwell, payload.schedulePresent());
         CACHE.put(key, new Cached(value, now, arrivalAt));
     }
 

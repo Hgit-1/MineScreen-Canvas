@@ -584,7 +584,10 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
         if (destination.isBlank() && !stops.isEmpty()) {
             destination = stripSkippedPrefix(stops.getLast());
         }
-        int accent = melbournePlatformColor(display, backSide, 0, 0xFF279FD5);
+        dev.minescreen.TrainServiceProfile profile =
+                ClientTrainProfileState.profile(train.trainId());
+        int accent = profile.hasLineColor() ? profile.lineColor()
+                : melbournePlatformColor(display, backSide, 0, 0xFF279FD5);
         Direction facing = display.getBlockState().hasProperty(TextDisplayBlock.FACING)
                 ? display.getBlockState().getValue(TextDisplayBlock.FACING) : Direction.NORTH;
         Vec3 screenRight = backSide
@@ -597,13 +600,15 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
 
         boolean showArrivalBanner = shouldShowMelbourneCabinArrivalBanner(selectedTemplate,
                 train.phase(), train.etaTicks(), train.distance(), display.getLevel());
+        String effectiveServiceType = profile.stoppingPatternLabel(false).isBlank()
+                ? train.serviceType() : profile.stoppingPatternLabel(false);
         if (showArrivalBanner) {
             renderMelbourneCabinNext(nextStation, destination, train.phase(), accent,
-                    doorSide, stops, train.serviceType(), train.trainName(),
+                    doorSide, stops, effectiveServiceType, train.trainName(),
                     width, height, poseStack, buffers);
         } else {
             renderMelbourneCabinMap(stops, nextStation, destination, accent,
-                    train.serviceType(), train.trainName(),
+                    effectiveServiceType, train.trainName(),
                     width, height, poseStack, buffers);
         }
     }
@@ -1199,7 +1204,11 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                                 || departure.etaTicks() >= 0L)
                         .limit(4).toList();
 
-        final int metroGreen = melbournePlatformColor(display, backSide, 0, 0xFF008542);
+        dev.minescreen.TrainServiceProfile firstProfile = visibleDepartures.isEmpty()
+                ? dev.minescreen.TrainServiceProfile.EMPTY
+                : ClientTrainProfileState.profile(visibleDepartures.getFirst().trainId());
+        final int metroGreen = firstProfile.hasLineColor() ? firstProfile.lineColor()
+                : melbournePlatformColor(display, backSide, 0, 0xFF008542);
         final int darkText = 0xFF101B24;
         final int subText = 0xFF36424E;
         final int badgeBg = 0xFF232B33;
@@ -1313,29 +1322,8 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
         String firstDest = first.destination().isBlank() ? stationName : first.destination();
         firstDest = conciseStation(TrafficTemplateRepository.mappedStationName(
                 templateId, firstDest));
-        String rawLineField = display.trafficLine(backSide) == null ? ""
-                : display.trafficLine(backSide).trim();
-        String configuredLine = cleanLineText(rawLineField);
-        boolean useTrainNameMode = configuredLine.equalsIgnoreCase("@train")
-                || configuredLine.equalsIgnoreCase("train")
-                || configuredLine.equalsIgnoreCase("train name")
-                || configuredLine.equals("列车名")
-                || configuredLine.equals("车次");
-        boolean useDestMode = configuredLine.equalsIgnoreCase("@dest")
-                || configuredLine.equalsIgnoreCase("dest")
-                || configuredLine.equalsIgnoreCase("destination")
-                || configuredLine.equals("终点站");
-        boolean hasCustomScreenLine = !configuredLine.isBlank()
-                && !configuredLine.equalsIgnoreCase("Line 1")
-                && !useTrainNameMode
-                && !useDestMode;
-        String customTrainName = first.trainName() == null ? "" : first.trainName().trim();
-        boolean hasCustomTrainName = !customTrainName.isBlank()
-                && !customTrainName.equalsIgnoreCase("Unnamed Train")
-                && !customTrainName.equals("未命名列车");
-        String headerTitle = hasCustomScreenLine ? configuredLine
-                : useTrainNameMode && hasCustomTrainName ? customTrainName
-                : firstDest;
+        String headerTitle = melbourneDepartureTitle(display.trafficLine(backSide), first,
+                firstDest);
         String headerHeadline = firstArrivalClock + "  " + headerTitle;
         float titleScale = logicalHeight >= 140 ? 1.42F : 0.98F;
         drawFitted(headerHeadline, margin, topBarH + 1.8F,
@@ -1355,8 +1343,8 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
         String stoppingPattern = !customNotice.isBlank()
                 && !customNotice.equalsIgnoreCase("On time")
                 ? customNotice
-                : melbourneStoppingPatternLabel(first.upcomingStops(), first.trainType(),
-                        first.trainName(), first.loop(), false);
+                : melbourneStoppingPatternLabel(firstProfile, first.upcomingStops(),
+                        first.trainType(), first.trainName(), first.loop(), false);
         float subScale = logicalHeight >= 140 ? 0.78F : 0.60F;
         drawFitted(stoppingPattern, margin, dividerY - font.lineHeight * subScale - 1.8F,
                 logicalWidth - margin * 2.0F, subText, subScale, poseStack, buffers);
@@ -1717,7 +1705,10 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                     : melbournePlatformColor(display, backSide, pIdx, 0xFF279FD5);
             for (CreateTrainScheduleService.Departure dep : plat.snapshot().departures()) {
                 if (dep.dwelling() || dep.etaKnown() || dep.etaTicks() >= 0L) {
-                    allItems.add(new ConcourseDepartureItem(plat.platformLabel(), pColor,
+                    dev.minescreen.TrainServiceProfile depProfile =
+                            ClientTrainProfileState.profile(dep.trainId());
+                    int itemColor = depProfile.hasLineColor() ? depProfile.lineColor() : pColor;
+                    allItems.add(new ConcourseDepartureItem(plat.platformLabel(), itemColor,
                             plat.stationName(), dep));
                 }
             }
@@ -1832,6 +1823,7 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
             String dest = dep.destination().isBlank() ? item.platformStationName()
                     : dep.destination();
             dest = conciseStation(TrafficTemplateRepository.mappedStationName(templateId, dest));
+            String cardTitle = melbourneDepartureTitle("", dep, dest);
             float timeScale = logicalHeight >= 140 ? 0.72F : 0.52F;
             float destScale = logicalHeight >= 140 ? 1.05F : 0.76F;
             float patScale = logicalHeight >= 140 ? 0.58F : 0.44F;
@@ -1839,11 +1831,13 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
             drawFitted(depClock, margin, cTop + 1.8F, textMaxW, darkText, timeScale,
                     poseStack, buffers);
             float destY = cTop + 2.0F + font.lineHeight * timeScale + 0.8F;
-            drawFitted(dest, margin, destY, textMaxW, darkText, destScale,
+            drawFitted(cardTitle, margin, destY, textMaxW, darkText, destScale,
                     poseStack, buffers);
             float patY = destY + font.lineHeight * destScale + 0.8F;
             if (patY + font.lineHeight * patScale <= cBottom) {
-                String pattern = melbourneStoppingPatternLabel(dep.upcomingStops(),
+                dev.minescreen.TrainServiceProfile depProfile =
+                        ClientTrainProfileState.profile(dep.trainId());
+                String pattern = melbourneStoppingPatternLabel(depProfile, dep.upcomingStops(),
                         dep.trainType(), dep.trainName(), dep.loop(), false);
                 drawFitted(pattern, margin, patY, textMaxW, subText, patScale,
                         poseStack, buffers);
@@ -1918,11 +1912,14 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
             float x0 = col * cellW;
             float y0 = row * cellH;
             float pad = Math.max(3.5F, cellW * 0.04F);
-            int accent = melbournePlatformColor(display, backSide, idx, 0xFFD22630);
-
             List<CreateTrainScheduleService.Departure> deps = plat.snapshot().departures().stream()
                     .filter(d -> d.dwelling() || d.etaKnown() || d.etaTicks() >= 0L)
                     .limit(4).toList();
+            dev.minescreen.TrainServiceProfile firstProfile = deps.isEmpty()
+                    ? dev.minescreen.TrainServiceProfile.EMPTY
+                    : ClientTrainProfileState.profile(deps.getFirst().trainId());
+            int accent = firstProfile.hasLineColor() ? firstProfile.lineColor()
+                    : melbournePlatformColor(display, backSide, idx, 0xFFD22630);
 
             float topBarH = Math.max(2.2F, cellH * 0.065F);
             float groupHeaderH = Math.max(7.5F, cellH * 0.18F);
@@ -1947,8 +1944,11 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                     : conciseStation(TrafficTemplateRepository.mappedStationName(
                             templateId, deps.getFirst().destination()));
             String customPlatTitle = melbournePlatformCustomTitle(display, backSide, idx);
-            String titleLead = !customPlatTitle.isBlank() ? customPlatTitle
-                    : !firstDest.isBlank() ? firstDest : conciseStation(plat.stationName());
+            String titleLead = deps.isEmpty()
+                    ? (!customPlatTitle.isBlank() ? customPlatTitle
+                            : conciseStation(plat.stationName()))
+                    : melbourneDepartureTitle(customPlatTitle, deps.getFirst(),
+                            firstDest.isBlank() ? conciseStation(plat.stationName()) : firstDest);
             String sectionTitle = titleLead + "  ·  Platform " + plat.platformLabel();
             float hdrScale = Math.min(cellH >= 75 ? 0.72F : 0.52F,
                     (groupHeaderH - 2.0F) / font.lineHeight);
@@ -2006,8 +2006,9 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                 float patY = dY + font.lineHeight * dScale + 0.5F;
                 float patScale = cellH >= 75 ? 0.52F : 0.40F;
                 if (patY + font.lineHeight * patScale <= mainBottomY) {
-                    String patLabel = melbourneStoppingPatternLabel(first.upcomingStops(),
-                            first.trainType(), first.trainName(), first.loop(), true);
+                    String patLabel = melbourneStoppingPatternLabel(firstProfile,
+                            first.upcomingStops(), first.trainType(), first.trainName(),
+                            first.loop(), true);
                     drawFitted(patLabel, x0 + pad, patY, leftMaxW, subText, patScale,
                             poseStack, buffers);
                 }
@@ -2148,7 +2149,12 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
         for (int idx = 0; idx < visiblePlats; idx++) {
             CreateTrainScheduleService.PlatformSnapshot plat = platforms.get(idx);
             float rY = listTopY + idx * rowH;
-            int pColor = melbournePlatformColor(display, backSide, idx, 0xFF008542);
+            List<CreateTrainScheduleService.Departure> deps = plat.snapshot().departures();
+            dev.minescreen.TrainServiceProfile firstProfile = deps.isEmpty()
+                    ? dev.minescreen.TrainServiceProfile.EMPTY
+                    : ClientTrainProfileState.profile(deps.getFirst().trainId());
+            int pColor = firstProfile.hasLineColor() ? firstProfile.lineColor()
+                    : melbournePlatformColor(display, backSide, idx, 0xFF008542);
 
             VertexConsumer rowGeom = buffers.getBuffer(RenderType.textBackground());
             if (idx > 0) {
@@ -2167,15 +2173,15 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                     badgeY + (badgeS - font.lineHeight * pNumScale) * 0.5F,
                     0xFFFFFFFF, pNumScale, poseStack, buffers);
 
-            List<CreateTrainScheduleService.Departure> deps = plat.snapshot().departures();
             String customPlatLine = melbournePlatformCustomTitle(display, backSide, idx);
             String lineInfo;
             if (!deps.isEmpty()) {
                 CreateTrainScheduleService.Departure first = deps.getFirst();
                 String dest = conciseStation(TrafficTemplateRepository.mappedStationName(
                         templateId, first.destination()));
-                lineInfo = !customPlatLine.isBlank()
-                        ? customPlatLine + "  ·  To " + dest + " (" + melbourneEtaText(first) + ")"
+                String resolvedTitle = melbourneDepartureTitle(customPlatLine, first, dest);
+                lineInfo = !resolvedTitle.equalsIgnoreCase(dest)
+                        ? resolvedTitle + "  ·  To " + dest + " (" + melbourneEtaText(first) + ")"
                         : "To " + dest + "  (" + melbourneEtaText(first) + ")";
             } else {
                 lineInfo = !customPlatLine.isBlank()
@@ -2230,6 +2236,65 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
      * {@code "All stations"} when {@code compact == true}), {@code "Limited express"}, or
      * {@code "Express"} based on skipped intermediate stations and/or explicit service type tags.
      */
+    /**
+     * Unified departure title resolver across Melbourne platform, concourse, split, and
+     * wayfinding displays:
+     * <ul>
+     *   <li>{@code @train} -&gt; train name</li>
+     *   <li>{@code @dest} -&gt; destination</li>
+     *   <li>Blank override -&gt; {@code profile.lineName()} if set, else destination</li>
+     *   <li>Custom override -&gt; literal text</li>
+     * </ul>
+     */
+    private static String melbourneDepartureTitle(String rawLineField,
+            CreateTrainScheduleService.Departure dep, String fallbackDest) {
+        String configured = cleanLineText(rawLineField == null ? "" : rawLineField.trim());
+        boolean useTrainMode = configured.equalsIgnoreCase("@train")
+                || configured.equalsIgnoreCase("train")
+                || configured.equalsIgnoreCase("train name")
+                || configured.equals("列车名")
+                || configured.equals("车次");
+        boolean useDestMode = configured.equalsIgnoreCase("@dest")
+                || configured.equalsIgnoreCase("dest")
+                || configured.equalsIgnoreCase("destination")
+                || configured.equals("终点站");
+        boolean hasCustomOverride = !configured.isBlank()
+                && !configured.equalsIgnoreCase("Line 1")
+                && !useTrainMode
+                && !useDestMode;
+        if (hasCustomOverride) {
+            return configured;
+        }
+        String customTrainName = dep == null || dep.trainName() == null ? "" : dep.trainName().trim();
+        boolean hasCustomTrainName = !customTrainName.isBlank()
+                && !customTrainName.equalsIgnoreCase("Unnamed Train")
+                && !customTrainName.equals("未命名列车");
+        if (useTrainMode) {
+            return hasCustomTrainName ? customTrainName : fallbackDest;
+        }
+        if (useDestMode) {
+            return fallbackDest;
+        }
+        if (dep != null) {
+            dev.minescreen.TrainServiceProfile profile =
+                    ClientTrainProfileState.profile(dep.trainId());
+            if (!profile.lineName().isBlank()) {
+                return profile.lineName();
+            }
+        }
+        return fallbackDest;
+    }
+
+    public static String melbourneStoppingPatternLabel(
+            dev.minescreen.TrainServiceProfile profile, List<String> upcomingStops,
+            String trainType, String trainName, boolean loop, boolean compact) {
+        if (profile != null) {
+            String explicit = profile.stoppingPatternLabel(compact);
+            if (!explicit.isBlank()) return explicit;
+        }
+        return melbourneStoppingPatternLabel(upcomingStops, trainType, trainName, loop, compact);
+    }
+
     public static String melbourneStoppingPatternLabel(List<String> upcomingStops,
             String trainType, String trainName, boolean loop, boolean compact) {
         String typeCheck = ((trainType == null ? "" : trainType) + " "
@@ -2580,9 +2645,15 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
         String carriageCount = "";
         String upcoming = "";
         String arrivalTime = "--:--";
+        dev.minescreen.TrainServiceProfile activeProfile =
+                dev.minescreen.TrainServiceProfile.EMPTY;
+        String stoppingPattern = "";
         if (train != null) {
+            activeProfile = ClientTrainProfileState.profile(train.trainId());
             trainName = train.trainName();
             serviceType = train.serviceType();
+            stoppingPattern = melbourneStoppingPatternLabel(activeProfile, train.upcomingStops(),
+                    train.serviceType(), train.trainName(), false, false);
             destination = TrafficTemplateRepository.mappedStationName(template.id(),
                     train.terminalStation());
             if (internalLoopMarker(destination)) destination = "";
@@ -2617,8 +2688,12 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
             }
             if (!snapshot.departures().isEmpty()) {
                 CreateTrainScheduleService.Departure first = snapshot.departures().getFirst();
+                activeProfile = ClientTrainProfileState.profile(first.trainId());
                 trainName = first.trainName();
                 serviceType = first.trainType();
+                stoppingPattern = melbourneStoppingPatternLabel(activeProfile,
+                        first.upcomingStops(), first.trainType(), first.trainName(),
+                        first.loop(), false);
                 if (!trainName.isBlank()) line = trainName;
                 if (!first.destination().isBlank()) {
                     destination = TrafficTemplateRepository.mappedStationName(template.id(),
@@ -2648,6 +2723,10 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
             }
         }
         String expanded = text.replace("${line}", line)
+                .replace("${line_name}", activeProfile.lineName().isBlank() ? line
+                        : activeProfile.lineName())
+                .replace("${train_model}", activeProfile.trainModel())
+                .replace("${stopping_pattern}", stoppingPattern)
                 .replace("${destination}", destination)
                 .replace("${current}", current)
                 .replace("${next}", next)
@@ -2660,6 +2739,13 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                 .replace("${upcoming_stops}", upcoming)
                 .replace("${direction}", directionLabel(destination, next))
                 .replace("${arrival_time}", arrivalTime);
+        if (expanded.contains("${attr.")) {
+            for (java.util.Map.Entry<String, String> entry
+                    : activeProfile.customAttributes().entrySet()) {
+                expanded = expanded.replace("${attr." + entry.getKey() + "}", entry.getValue());
+            }
+            expanded = expanded.replaceAll("\\$\\{attr\\.[^}]+\\}", "");
+        }
         if (expanded.contains("${create_station}") || expanded.contains("${station_binding}")) {
             var match = TrafficTemplateRepository.stationMatch(template.id(), display.getLevel());
             expanded = expanded.replace("${create_station}",

@@ -131,8 +131,8 @@ public final class CreateMovingStructureBridge implements MovingStructureCompat.
         MovingStructureCompat.CarriageTrainStatus fallback;
         GlobalStation current = train.getCurrentStation();
         if (current != null) {
-            fallback = new MovingStructureCompat.CarriageTrainStatus(trainName, serviceType,
-                    current.name == null ? "" : current.name, terminal, carriageCount,
+            fallback = new MovingStructureCompat.CarriageTrainStatus(train.id, trainName,
+                    serviceType, current.name == null ? "" : current.name, terminal, carriageCount,
                     carriageNumber,
                     upcomingStops, 0L, 0.0D, MovingStructureCompat.ArrivalPhase.ARRIVED,
                     -1L, schedulePresent);
@@ -158,14 +158,14 @@ public final class CreateMovingStructureBridge implements MovingStructureCompat.
                 case APPROACHING -> MovingStructureCompat.ArrivalPhase.APPROACHING;
                 case ARRIVED -> MovingStructureCompat.ArrivalPhase.ARRIVED;
             };
-            fallback = new MovingStructureCompat.CarriageTrainStatus(trainName, serviceType,
-                    destination.name == null ? "" : destination.name, terminal, carriageCount,
-                    carriageNumber,
+            fallback = new MovingStructureCompat.CarriageTrainStatus(train.id, trainName,
+                    serviceType, destination.name == null ? "" : destination.name, terminal,
+                    carriageCount, carriageNumber,
                     upcomingStops, eta, distance, phase, -1L, schedulePresent);
             return ClientCarriageTrainState.getOrRequest(train.id, turnaroundStation, fallback);
         }
-        fallback = new MovingStructureCompat.CarriageTrainStatus(trainName, serviceType, "",
-                terminal, carriageCount, carriageNumber, upcomingStops, -1L, Double.NaN,
+        fallback = new MovingStructureCompat.CarriageTrainStatus(train.id, trainName, serviceType,
+                "", terminal, carriageCount, carriageNumber, upcomingStops, -1L, Double.NaN,
                 MovingStructureCompat.ArrivalPhase.NO_ROUTE, -1L, schedulePresent);
         return ClientCarriageTrainState.getOrRequest(train.id, turnaroundStation, fallback);
     }
@@ -410,6 +410,47 @@ public final class CreateMovingStructureBridge implements MovingStructureCompat.
                             blockEntity);
         }
         return nearest;
+    }
+
+    @Override
+    public java.util.UUID findTrainHit() {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft.player == null || minecraft.level == null) return null;
+        var ray = ContraptionHandlerClient.getRayInputs(minecraft.player);
+        Vec3 start = ray.getFirst();
+        Vec3 end = ray.getSecond();
+        java.util.UUID nearestTrain = null;
+        double nearestDistance = Double.POSITIVE_INFINITY;
+        for (Entity candidate : minecraft.level.entitiesForRendering()) {
+            if (!(candidate instanceof CarriageContraptionEntity carriageEntity)
+                    || carriageEntity.isRemoved()
+                    || carriageEntity.getContraption() == null
+                    || carriageEntity.getCarriage() == null
+                    || carriageEntity.getCarriage().train == null) {
+                continue;
+            }
+            BlockHitResult hit = ContraptionHandlerClient.rayTraceContraption(start, end,
+                    carriageEntity);
+            Vec3 worldHit = null;
+            if (hit != null) {
+                worldHit = carriageEntity.toGlobalVector(hit.getLocation(), 1.0F);
+            } else {
+                AABB bounds = carriageEntity.getBoundingBox();
+                if (bounds != null) {
+                    var clipped = bounds.inflate(0.25D).clip(start, end);
+                    if (clipped.isPresent()) {
+                        worldHit = clipped.get();
+                    }
+                }
+            }
+            if (worldHit == null) continue;
+            double distance = start.distanceToSqr(worldHit);
+            if (distance < nearestDistance) {
+                nearestDistance = distance;
+                nearestTrain = carriageEntity.getCarriage().train.id;
+            }
+        }
+        return nearestTrain;
     }
 
     /**
