@@ -454,9 +454,14 @@ public final class TrainConfiguratorScreen extends Screen {
             renderable.render(guiGraphics, mouseX, mouseY, partialTick);
         }
 
-        // Render turnaround dropdown ON TOP of widgets when open
+        // Render turnaround dropdown strictly on top of all widgets and button text
         if (activeTab == 0 && turnaroundDropdownOpen) {
+            guiGraphics.flush();
+            guiGraphics.pose().pushPose();
+            guiGraphics.pose().translate(0.0F, 0.0F, 400.0F);
             renderTurnaroundDropdown(guiGraphics, bodyY + 132, mouseX, mouseY);
+            guiGraphics.flush();
+            guiGraphics.pose().popPose();
         }
     }
 
