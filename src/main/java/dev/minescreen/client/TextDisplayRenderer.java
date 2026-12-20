@@ -1730,9 +1730,12 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                 item -> item.departure().dwelling() ? -1L : item.departure().etaTicks()));
 
         String customHeaderTitle = melbournePlatformCustomTitle(display, backSide, 0);
-        String baseTitle = !customHeaderTitle.isBlank() ? customHeaderTitle
-                : !platforms.isEmpty() ? platforms.getFirst().baseStationName()
-                : display.trafficCurrentStop(backSide);
+        boolean headerIsDirective = isMelbourneTitleDirective(customHeaderTitle);
+        String cardModeDirective = headerIsDirective ? customHeaderTitle : "";
+        String baseTitle = (!customHeaderTitle.isBlank() && !headerIsDirective)
+                ? customHeaderTitle
+                : !platforms.isEmpty() ? conciseStation(platforms.getFirst().baseStationName())
+                : conciseStation(display.trafficCurrentStop(backSide));
         if (baseTitle == null || baseTitle.isBlank()) baseTitle = "Concourse Departures";
 
         // 1. Top bar, header divider, footer divider, and live clock box
@@ -1836,7 +1839,7 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
             String dest = dep.destination().isBlank() ? item.platformStationName()
                     : dep.destination();
             dest = conciseStation(TrafficTemplateRepository.mappedStationName(templateId, dest));
-            String cardTitle = melbourneDepartureTitle("", dep, dest);
+            String cardTitle = melbourneDepartureTitle(cardModeDirective, dep, dest);
             float timeScale = logicalHeight >= 140 ? 0.72F : 0.52F;
             float destScale = logicalHeight >= 140 ? 1.05F : 0.76F;
             float patScale = logicalHeight >= 140 ? 0.58F : 0.44F;
@@ -1866,7 +1869,8 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                     nextItem.departure().dwelling() ? 0L : nextItem.departure().etaTicks());
             String fDest = conciseStation(TrafficTemplateRepository.mappedStationName(
                     templateId, nextItem.departure().destination()));
-            String fLine = fClock + " " + fDest + " (Plat " + nextItem.platformLabel() + ")  "
+            String fTitle = melbourneDepartureTitle(cardModeDirective, nextItem.departure(), fDest);
+            String fLine = fClock + " " + fTitle + " (Plat " + nextItem.platformLabel() + ")  "
                     + melbourneEtaText(nextItem.departure());
             drawFitted(fLine, margin,
                     clockY + (clockH - font.lineHeight * fScale) * 0.5F,
@@ -1952,16 +1956,18 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
             quad2d(geom, pose, x0 + pad, mainBottomY - 0.6F,
                     x0 + cellW - pad, mainBottomY, ruleColor);
 
-            // Section header: Line / Platform title
+            // Section header: Station / Platform title (never print @line/@train/@dest literally)
             String firstDest = deps.isEmpty() ? ""
                     : conciseStation(TrafficTemplateRepository.mappedStationName(
                             templateId, deps.getFirst().destination()));
             String customPlatTitle = melbournePlatformCustomTitle(display, backSide, idx);
-            String titleLead = deps.isEmpty()
-                    ? (!customPlatTitle.isBlank() ? customPlatTitle
-                            : conciseStation(plat.stationName()))
-                    : melbourneDepartureTitle(customPlatTitle, deps.getFirst(),
-                            firstDest.isBlank() ? conciseStation(plat.stationName()) : firstDest);
+            boolean platTitleIsDirective = isMelbourneTitleDirective(customPlatTitle);
+            String cellModeDirective = platTitleIsDirective ? customPlatTitle : "";
+            String stationLead = !plat.baseStationName().isBlank()
+                    ? conciseStation(plat.baseStationName())
+                    : conciseStation(plat.stationName());
+            String titleLead = (!customPlatTitle.isBlank() && !platTitleIsDirective)
+                    ? customPlatTitle : stationLead;
             String sectionTitle = titleLead + "  ·  Platform " + plat.platformLabel();
             float hdrScale = Math.min(cellH >= 75 ? 0.72F : 0.52F,
                     (groupHeaderH - 2.0F) / font.lineHeight);
@@ -2008,13 +2014,14 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                 CreateTrainScheduleService.Departure first = deps.getFirst();
                 String clock = worldClock(display.getLevel(),
                         first.dwelling() ? 0L : first.etaTicks());
-                String dest = firstDest.isBlank() ? plat.stationName() : firstDest;
+                String dest = firstDest.isBlank() ? conciseStation(plat.stationName()) : firstDest;
+                String mainTitle = melbourneDepartureTitle(cellModeDirective, first, dest);
                 float tScale = cellH >= 75 ? 0.64F : 0.48F;
                 float dScale = cellH >= 75 ? 0.96F : 0.68F;
                 drawFitted(clock, x0 + pad, mainTopY + 0.5F, leftMaxW, darkText, tScale,
                         poseStack, buffers);
                 float dY = mainTopY + 1.0F + font.lineHeight * tScale;
-                drawFitted(dest, x0 + pad, dY, leftMaxW, darkText, dScale,
+                drawFitted(mainTitle, x0 + pad, dY, leftMaxW, darkText, dScale,
                         poseStack, buffers);
                 float patY = dY + font.lineHeight * dScale + 0.5F;
                 float patScale = cellH >= 75 ? 0.52F : 0.40F;
@@ -2061,8 +2068,9 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                         subDep.dwelling() ? 0L : subDep.etaTicks());
                 String sDest = conciseStation(TrafficTemplateRepository.mappedStationName(
                         templateId, subDep.destination()));
+                String sTitle = melbourneDepartureTitle(cellModeDirective, subDep, sDest);
                 String sEta = melbourneEtaText(subDep);
-                drawFitted(sClock + "  " + sDest, x0 + pad + 2.6F,
+                drawFitted(sClock + "  " + sTitle, x0 + pad + 2.6F,
                         sY + (sH - font.lineHeight * subScale) * 0.5F,
                         Math.max(8.0F, miniPlatX - (x0 + pad) - 4.5F), darkText, subScale,
                         poseStack, buffers);
@@ -2197,7 +2205,7 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                         ? resolvedTitle + "  ·  To " + dest + " (" + melbourneEtaText(first) + ")"
                         : "To " + dest + "  (" + melbourneEtaText(first) + ")";
             } else {
-                lineInfo = !customPlatLine.isBlank()
+                lineInfo = (!customPlatLine.isBlank() && !isMelbourneTitleDirective(customPlatLine))
                         ? customPlatLine
                         : conciseStation(plat.stationName());
             }
@@ -2259,6 +2267,23 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
      *   <li>Custom override -&gt; literal text</li>
      * </ul>
      */
+    private static boolean isMelbourneTitleDirective(String raw) {
+        String configured = cleanLineText(raw == null ? "" : raw.trim());
+        return configured.equalsIgnoreCase("@line")
+                || configured.equalsIgnoreCase("line")
+                || configured.equalsIgnoreCase("line name")
+                || configured.equals("线路名")
+                || configured.equalsIgnoreCase("@train")
+                || configured.equalsIgnoreCase("train")
+                || configured.equalsIgnoreCase("train name")
+                || configured.equals("列车名")
+                || configured.equals("车次")
+                || configured.equalsIgnoreCase("@dest")
+                || configured.equalsIgnoreCase("dest")
+                || configured.equalsIgnoreCase("destination")
+                || configured.equals("终点站");
+    }
+
     private static String melbourneDepartureTitle(String rawLineField,
             CreateTrainScheduleService.Departure dep, String fallbackDest) {
         String configured = cleanLineText(rawLineField == null ? "" : rawLineField.trim());
