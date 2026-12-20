@@ -2262,6 +2262,10 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
     private static String melbourneDepartureTitle(String rawLineField,
             CreateTrainScheduleService.Departure dep, String fallbackDest) {
         String configured = cleanLineText(rawLineField == null ? "" : rawLineField.trim());
+        boolean useLineProfileMode = configured.equalsIgnoreCase("@line")
+                || configured.equalsIgnoreCase("line")
+                || configured.equalsIgnoreCase("line name")
+                || configured.equals("线路名");
         boolean useTrainMode = configured.equalsIgnoreCase("@train")
                 || configured.equalsIgnoreCase("train")
                 || configured.equalsIgnoreCase("train name")
@@ -2273,6 +2277,7 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                 || configured.equals("终点站");
         boolean hasCustomOverride = !configured.isBlank()
                 && !configured.equalsIgnoreCase("Line 1")
+                && !useLineProfileMode
                 && !useTrainMode
                 && !useDestMode;
         if (hasCustomOverride) {

@@ -299,7 +299,7 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
             case "screen.minescreen.traffic.template" -> Component.translatable(
                     "screen.minescreen.traffic.hint_template");
             case "screen.minescreen.traffic.quick_line_name" -> Component.literal(
-                    "输入线路名，或选 @train(列车名) / @dest(终点站)");
+                    "输入线路名，或选 @line(配置器线路名) / @train(列车名) / @dest(终点站)");
             case "screen.minescreen.traffic.quick_line_colors" -> Component.literal(
                     "例如: #008542 或 #D22630, #FFB81C");
             default -> Component.empty();
@@ -381,6 +381,8 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
         String query = target.getValue().trim().toLowerCase(Locale.ROOT);
         Map<String, StationSuggestion> values = new LinkedHashMap<>();
         if (target == quickLineName) {
+            addSuggestion(values, "@line",
+                    "@line  ·  使用配置器线路名 (Use Train Line Name)");
             addSuggestion(values, "@train",
                     "@train  ·  显示列车名称 (Use Create Train Name)");
             addSuggestion(values, "@dest",
