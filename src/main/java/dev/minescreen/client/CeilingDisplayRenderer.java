@@ -38,8 +38,11 @@ import net.minecraft.world.level.Level;
 
 /** Two downward-facing display faces on an equilateral-triangular ceiling prism. */
 public final class CeilingDisplayRenderer implements BlockEntityRenderer<CeilingDisplayBlockEntity> {
-    private static final double CEILING_Y = 0.94D;
+    private static final double CEILING_Y = 1.0D;
     private static final double RIDGE_Y = CEILING_Y - Math.sqrt(3.0D) * 0.5D;
+    private static final int HOUSING_LIGHT = 0xFF28303B;
+    private static final int HOUSING_MAIN = 0xFF1E232A;
+    private static final int HOUSING_DARK = 0xFF141920;
     private final Font font;
     private final java.util.Map<CeilingDisplayBlockEntity, StationAnimation[]> stationAnimations =
             new java.util.WeakHashMap<>();
@@ -85,10 +88,19 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
         Vec3 ceilingBStart = cross.add(up.scale(CEILING_Y));
         Vec3 ceilingBEnd = ceilingBStart.add(axis.scale(group.length()));
 
-        // The non-display ceiling face is against the carriage roof. Only the two faces descending
-        // to the central ridge are drawn, so the prism hangs down instead of opening upward.
-        renderChassisFace(poseStack, buffers, ceilingAStart, ceilingAEnd, ridgeEnd, ridgeStart);
-        renderChassisFace(poseStack, buffers, ridgeStart, ridgeEnd, ceilingBEnd, ceilingBStart);
+        // Solid closed triangular prism flush to the carriage roof, with sealed end-caps and
+        // sleek connected outer bezel frames on both sloping display faces.
+        VertexConsumer housing = buffers.getBuffer(RenderType.textBackground());
+        Matrix4f pose = poseStack.last().pose();
+        solidQuad(housing, pose, ceilingAStart, ceilingAEnd, ceilingBEnd, ceilingBStart, HOUSING_LIGHT);
+        solidQuad(housing, pose, ceilingAStart, ceilingAEnd, ridgeEnd, ridgeStart, HOUSING_DARK);
+        solidQuad(housing, pose, ridgeStart, ridgeEnd, ceilingBEnd, ceilingBStart, HOUSING_DARK);
+        solidTriangle(housing, pose, ceilingAStart, ceilingBStart, ridgeStart, HOUSING_MAIN);
+        solidTriangle(housing, pose, ceilingAEnd, ceilingBEnd, ridgeEnd, HOUSING_MAIN);
+        renderBezelFrame(poseStack, buffers, ridgeStart, ceilingAStart, axis, group.length(),
+                cross.scale(-1), 0.045D, 0.042D);
+        renderBezelFrame(poseStack, buffers, ridgeEnd, ceilingBEnd, axis.scale(-1), group.length(),
+                cross, 0.045D, 0.042D);
         renderSide(display, group, 0, sideA, ridgeStart, ceilingAStart, axis, cross.scale(-1),
                 poseStack, buffers);
         renderSide(display, group, 1, sideB, ridgeEnd, ceilingBEnd, axis.scale(-1), cross,
@@ -105,18 +117,32 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
         } else {
             ScreenContentManager.registerMovingGroup(display.getLevel(), screenGroup, partialTick);
         }
-        Vec3 right = ScreenGeometry.right(group.facing());
-        Vec3 outward = ScreenGeometry.normal(group.facing());
+        Vec3 right = ScreenGeometry.right(group.facing()).normalize();
+        Vec3 outward = ScreenGeometry.normal(group.facing()).normalize();
         Vec3 up = new Vec3(0, 1, 0);
-        Vec3 origin = ScreenGeometry.origin(group.master(), group.facing())
-                .subtract(Vec3.atLowerCornerOf(group.master()));
-        // Anchor the upper edge at the mounting face and let the lower edge recede into the
-        // carriage. In side profile this is a down-left 45-degree plane. The former arrangement
-        // put the lower edge outward, making the visible normal point upward rather than toward
-        // passengers standing below the display.
-        Vec3 topStart = origin.add(up.scale(0.86D));
-        Vec3 bottomStart = origin.add(outward.scale(-0.72D)).add(up.scale(0.14D));
+        Vec3 wallOrigin = ScreenGeometry.origin(group.master(), group.facing())
+                .subtract(Vec3.atLowerCornerOf(group.master()))
+                .add(outward.scale(-1.002D));
+        // Anchor the 45-degree wedge flush into the upper wall-ceiling corner so its solid
+        // triangular backboard completely fills the cavity behind the angled display face.
+        Vec3 cornerStart = wallOrigin.add(up.scale(1.0D));
+        Vec3 topStart = cornerStart.add(outward.scale(0.72D));
+        Vec3 bottomStart = wallOrigin.add(up.scale(0.28D));
+        Vec3 span = right.scale(group.length());
+        Vec3 cornerEnd = cornerStart.add(span);
+        Vec3 topEnd = topStart.add(span);
+        Vec3 bottomEnd = bottomStart.add(span);
         Vec3 normal = outward.subtract(up).normalize();
+
+        VertexConsumer housing = buffers.getBuffer(RenderType.textBackground());
+        Matrix4f pose = poseStack.last().pose();
+        solidQuad(housing, pose, cornerStart, cornerEnd, topEnd, topStart, HOUSING_LIGHT);
+        solidQuad(housing, pose, bottomStart, bottomEnd, cornerEnd, cornerStart, HOUSING_DARK);
+        solidQuad(housing, pose, bottomStart, bottomEnd, topEnd, topStart, HOUSING_DARK);
+        solidTriangle(housing, pose, cornerStart, topStart, bottomStart, HOUSING_MAIN);
+        solidTriangle(housing, pose, cornerEnd, topEnd, bottomEnd, HOUSING_MAIN);
+        renderBezelFrame(poseStack, buffers, bottomStart, topStart, right, group.length(),
+                normal, 0.045D, 0.042D);
 
         int settingsSide = 0;
         if (display.mode(settingsSide) == CeilingDisplayMode.TRAFFIC) {
@@ -151,38 +177,42 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
         Vec3 right = ScreenGeometry.right(group.facing()).normalize();
         Vec3 outward = ScreenGeometry.normal(group.facing()).normalize();
         Vec3 up = new Vec3(0, 1, 0);
-        Vec3 origin = ScreenGeometry.origin(group.master(), group.facing())
-                .subtract(Vec3.atLowerCornerOf(group.master()));
-        Vec3 bottom = origin.add(up.scale(0.12D));
-        Vec3 top = origin.add(up.scale(0.88D));
-        renderChassisFace(poseStack, buffers,
-                doorFacePoint(bottom, top, right, group.length(), 0, 0, outward),
-                doorFacePoint(bottom, top, right, group.length(), 1, 0, outward),
-                doorFacePoint(bottom, top, right, group.length(), 1, 1, outward),
-                doorFacePoint(bottom, top, right, group.length(), 0, 1, outward));
+        Vec3 wallOrigin = ScreenGeometry.origin(group.master(), group.facing())
+                .subtract(Vec3.atLowerCornerOf(group.master()))
+                .add(outward.scale(-1.002D));
+        // Ultra-thin (~0.72px) solid backboard flush against the wall, framed by a slim (~0.7px)
+        // connected outer bezel (~1.4px total depth).
+        renderOrientedBox(poseStack, buffers, wallOrigin.add(up.scale(0.12D)),
+                right.scale(group.length()), up.scale(0.76D), outward.scale(0.045D));
+        renderBezelFrame(poseStack, buffers,
+                wallOrigin.add(up.scale(0.12D)).add(outward.scale(0.045D)),
+                wallOrigin.add(up.scale(0.88D)).add(outward.scale(0.045D)),
+                right, group.length(), outward, 0.045D, 0.043D);
 
+        Vec3 origin = wallOrigin.add(outward.scale(0.047D));
         var template = TrafficTemplateRepository.resolve(display.templateId(0));
         LcdStyle style = LcdStyle.find(template.id());
         boolean themed = style != null && style != LcdStyle.TRANSIT;
-        Vec3 panelBottom = origin.add(up.scale(0.17D));
-        Vec3 panelTop = origin.add(up.scale(0.83D));
+        Vec3 panelBottom = origin.add(up.scale(0.16D));
+        Vec3 panelTop = origin.add(up.scale(0.84D));
+        float sideInset = 0.042F / group.length();
         solidQuad(buffers.getBuffer(RenderType.textBackground()), poseStack.last().pose(),
-                doorFacePoint(panelBottom, panelTop, right, group.length(), 0.015F, 0, outward)
-                        .add(outward.normalize().scale(0.004D)),
-                doorFacePoint(panelBottom, panelTop, right, group.length(), 0.985F, 0, outward)
-                        .add(outward.normalize().scale(0.004D)),
-                doorFacePoint(panelBottom, panelTop, right, group.length(), 0.985F, 1, outward)
-                        .add(outward.normalize().scale(0.004D)),
-                doorFacePoint(panelBottom, panelTop, right, group.length(), 0.015F, 1, outward)
-                        .add(outward.normalize().scale(0.004D)),
+                doorFacePoint(panelBottom, panelTop, right, group.length(), sideInset, 0, outward)
+                        .add(outward.scale(0.002D)),
+                doorFacePoint(panelBottom, panelTop, right, group.length(), 1.0F - sideInset, 0, outward)
+                        .add(outward.scale(0.002D)),
+                doorFacePoint(panelBottom, panelTop, right, group.length(), 1.0F - sideInset, 1, outward)
+                        .add(outward.scale(0.002D)),
+                doorFacePoint(panelBottom, panelTop, right, group.length(), sideInset, 1, outward)
+                        .add(outward.scale(0.002D)),
                 themed ? style.background : 0xFF05080D);
 
         int logicalWidth = Math.max(144, 144 * group.length());
         Vec3 down = new Vec3(0, -1, 0);
-        Vec3 topLeft = origin.add(right.scale(0.04D)).add(up.scale(0.80D))
-                .add(outward.normalize().scale(0.015D));
+        Vec3 topLeft = origin.add(right.scale(0.055D)).add(up.scale(0.81D))
+                .add(outward.scale(0.015D));
         Matrix4f transform = basis(topLeft, right, down, outward,
-                (group.length() - 0.08D) / logicalWidth, 0.60D / 64.0D);
+                (group.length() - 0.11D) / logicalWidth, 0.62D / 64.0D);
         poseStack.pushPose();
         poseStack.mulPose(transform);
         TrafficValues values = trafficValues(display, 0);
@@ -1380,10 +1410,52 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
                 .m30((float) origin.x).m31((float) origin.y).m32((float) origin.z).m33(1);
     }
 
-    private static void renderChassisFace(PoseStack poseStack, MultiBufferSource buffers,
-            Vec3 a, Vec3 b, Vec3 c, Vec3 d) {
-        solidQuad(buffers.getBuffer(RenderType.textBackground()),
-                poseStack.last().pose(), a, b, c, d, 0xFF111820);
+    private static void renderBezelFrame(PoseStack poseStack, MultiBufferSource buffers,
+            Vec3 bottomStart, Vec3 topStart, Vec3 horizontalUnit, double length,
+            Vec3 outwardUnit, double barWidth, double barDepth) {
+        Vec3 hUnit = horizontalUnit.normalize();
+        Vec3 vVec = topStart.subtract(bottomStart);
+        double vLen = vVec.length();
+        if (vLen <= barWidth * 2.0D || length <= barWidth * 2.0D) return;
+        Vec3 vUnit = vVec.normalize();
+        Vec3 zVec = outwardUnit.normalize().scale(barDepth);
+        // Bottom & top full-width bezel bars
+        renderOrientedBox(poseStack, buffers, bottomStart, hUnit.scale(length),
+                vUnit.scale(barWidth), zVec);
+        renderOrientedBox(poseStack, buffers, topStart.subtract(vUnit.scale(barWidth)),
+                hUnit.scale(length), vUnit.scale(barWidth), zVec);
+        // Outer left & right bezel bars (trimmed between top & bottom to avoid corner overlap)
+        double sideHeight = vLen - barWidth * 2.0D;
+        Vec3 sideBase = bottomStart.add(vUnit.scale(barWidth));
+        renderOrientedBox(poseStack, buffers, sideBase, hUnit.scale(barWidth),
+                vUnit.scale(sideHeight), zVec);
+        renderOrientedBox(poseStack, buffers, sideBase.add(hUnit.scale(length - barWidth)),
+                hUnit.scale(barWidth), vUnit.scale(sideHeight), zVec);
+    }
+
+    private static void renderOrientedBox(PoseStack poseStack, MultiBufferSource buffers,
+            Vec3 origin, Vec3 xVec, Vec3 yVec, Vec3 zVec) {
+        VertexConsumer consumer = buffers.getBuffer(RenderType.textBackground());
+        Matrix4f pose = poseStack.last().pose();
+        Vec3 p000 = origin;
+        Vec3 p100 = origin.add(xVec);
+        Vec3 p010 = origin.add(yVec);
+        Vec3 p110 = p100.add(yVec);
+        Vec3 p001 = p000.add(zVec);
+        Vec3 p101 = p100.add(zVec);
+        Vec3 p011 = p010.add(zVec);
+        Vec3 p111 = p110.add(zVec);
+        solidQuad(consumer, pose, p001, p101, p111, p011, HOUSING_LIGHT);
+        solidQuad(consumer, pose, p000, p010, p110, p100, HOUSING_DARK);
+        solidQuad(consumer, pose, p010, p011, p111, p110, HOUSING_LIGHT);
+        solidQuad(consumer, pose, p000, p100, p101, p001, HOUSING_DARK);
+        solidQuad(consumer, pose, p000, p001, p011, p010, HOUSING_MAIN);
+        solidQuad(consumer, pose, p100, p110, p111, p101, HOUSING_MAIN);
+    }
+
+    private static void solidTriangle(VertexConsumer consumer, Matrix4f pose,
+            Vec3 a, Vec3 b, Vec3 c, int color) {
+        solidQuad(consumer, pose, a, b, c, c, color);
     }
 
     private static void solidQuad(VertexConsumer consumer, Matrix4f pose, Vec3 a, Vec3 b, Vec3 c,

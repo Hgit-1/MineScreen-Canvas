@@ -44,6 +44,12 @@ public final class CeilingDisplayBlock extends BaseEntityBlock {
 
     @Override
     public BlockState getStateForPlacement(BlockPlaceContext context) {
+        Direction clickedFace = context.getClickedFace();
+        BlockState clickedState = context.getLevel()
+                .getBlockState(context.getClickedPos().relative(clickedFace.getOpposite()));
+        if (clickedState.is(this)) {
+            return defaultBlockState().setValue(AXIS, clickedState.getValue(AXIS));
+        }
         return defaultBlockState().setValue(AXIS, context.getHorizontalDirection().getAxis());
     }
 
@@ -73,8 +79,8 @@ public final class CeilingDisplayBlock extends BaseEntityBlock {
     protected VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos,
             CollisionContext context) {
         if (state.getValue(AXIS) == Direction.Axis.Z) {
-            return Shapes.or(box(0, 1, 0, 8, 15, 16), box(8, 1, 0, 16, 15, 16));
+            return Shapes.or(box(0, 2, 0, 8, 16, 16), box(8, 2, 0, 16, 16, 16));
         }
-        return Shapes.or(box(0, 1, 0, 16, 15, 8), box(0, 1, 8, 16, 15, 16));
+        return Shapes.or(box(0, 2, 0, 16, 16, 8), box(0, 2, 8, 16, 16, 16));
     }
 }

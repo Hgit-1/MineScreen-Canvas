@@ -43,8 +43,18 @@ public final class DoorLcdBlock extends BaseEntityBlock {
 
     @Override
     public BlockState getStateForPlacement(BlockPlaceContext context) {
-        return defaultBlockState().setValue(FACING,
-                context.getHorizontalDirection().getOpposite());
+        Direction clickedFace = context.getClickedFace();
+        BlockState clickedState = context.getLevel()
+                .getBlockState(context.getClickedPos().relative(clickedFace.getOpposite()));
+        Direction facing;
+        if (clickedState.is(this) && clickedFace.getAxis() != clickedState.getValue(FACING).getAxis()) {
+            facing = clickedState.getValue(FACING);
+        } else if (clickedFace.getAxis().isHorizontal()) {
+            facing = clickedFace;
+        } else {
+            facing = context.getHorizontalDirection().getOpposite();
+        }
+        return defaultBlockState().setValue(FACING, facing);
     }
 
     @Override
@@ -70,14 +80,14 @@ public final class DoorLcdBlock extends BaseEntityBlock {
     @Override
     protected VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos,
             CollisionContext context) {
-        // The visible face is diagonal; a conservative thin volume keeps interaction predictable
-        // without pretending Minecraft voxel collision can reproduce the 45-degree surface.
+        // The visible face is diagonal; a conservative volume flush to the wall and ceiling keeps
+        // interaction predictable without pretending voxel collision can reproduce a 45-degree plane.
         return switch (state.getValue(FACING)) {
-            case NORTH -> box(0, 2, 0, 16, 15, 12);
-            case SOUTH -> box(0, 2, 4, 16, 15, 16);
-            case EAST -> box(4, 2, 0, 16, 15, 16);
-            case WEST -> box(0, 2, 0, 12, 15, 16);
-            default -> box(0, 2, 0, 16, 15, 12);
+            case NORTH -> box(0, 4, 4, 16, 16, 16);
+            case SOUTH -> box(0, 4, 0, 16, 16, 12);
+            case EAST -> box(0, 4, 0, 12, 16, 16);
+            case WEST -> box(4, 4, 0, 16, 16, 16);
+            default -> box(0, 4, 4, 16, 16, 16);
         };
     }
 }
