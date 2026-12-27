@@ -283,7 +283,8 @@ public final class ClientInput {
                 }
             }
         }
-        if (event.isUseItem() && minecraft.hitResult instanceof BlockHitResult blockHit
+        if (event.isUseItem() && !sneakingToPlace(minecraft)
+                && minecraft.hitResult instanceof BlockHitResult blockHit
                 && minecraft.level != null
                 && minecraft.level.getBlockEntity(blockHit.getBlockPos())
                         instanceof dev.minescreen.CeilingDisplayBlockEntity display) {
@@ -322,7 +323,8 @@ public final class ClientInput {
             event.setSwingHand(false);
             return;
         }
-        if (event.isUseItem() && minecraft.hitResult instanceof BlockHitResult blockHit
+        if (event.isUseItem() && !sneakingToPlace(minecraft)
+                && minecraft.hitResult instanceof BlockHitResult blockHit
                 && minecraft.level != null
                 && minecraft.level.getBlockEntity(blockHit.getBlockPos())
                         instanceof dev.minescreen.TextDisplayBlockEntity display) {
@@ -347,7 +349,8 @@ public final class ClientInput {
             event.setSwingHand(false);
             return;
         }
-        if (event.isUseItem() && minecraft.hitResult instanceof BlockHitResult blockHit
+        if (event.isUseItem() && !sneakingToPlace(minecraft)
+                && minecraft.hitResult instanceof BlockHitResult blockHit
                 && minecraft.level != null
                 && minecraft.level.getBlockState(blockHit.getBlockPos())
                         .is(MineScreen.COMPUTER_BLOCK.get())) {
@@ -368,7 +371,8 @@ public final class ClientInput {
             event.setSwingHand(false);
             return;
         }
-        if (event.isUseItem() && minecraft.hitResult instanceof BlockHitResult blockHit
+        if (event.isUseItem() && !sneakingToPlace(minecraft)
+                && minecraft.hitResult instanceof BlockHitResult blockHit
                 && minecraft.level != null
                 && minecraft.level.getBlockState(blockHit.getBlockPos())
                         .is(MineScreen.FIXED_KEYBOARD_BLOCK.get())) {
@@ -388,7 +392,8 @@ public final class ClientInput {
             event.setSwingHand(false);
             return;
         }
-        if (event.isUseItem() && (Screen.hasShiftDown() || holdingScreenConfigurator())) {
+        if (event.isUseItem() && ((Screen.hasShiftDown() && !holdingBlockItem(minecraft))
+                || holdingScreenConfigurator())) {
             ScreenRaycast.ScreenHit hit = ScreenRaycast.raycastNow();
             ScreenGroup group = hit == null ? null : group(hit.groupId());
             if (group != null) {
@@ -412,6 +417,17 @@ public final class ClientInput {
             event.setCanceled(true);
             event.setSwingHand(false);
         }
+    }
+
+    private static boolean sneakingToPlace(Minecraft minecraft) {
+        return minecraft.player != null && minecraft.player.isShiftKeyDown();
+    }
+
+    private static boolean holdingBlockItem(Minecraft minecraft) {
+        if (minecraft.player == null) return false;
+        return minecraft.player.getMainHandItem().getItem() instanceof net.minecraft.world.item.BlockItem
+                || (minecraft.player.getMainHandItem().isEmpty()
+                        && minecraft.player.getOffhandItem().getItem() instanceof net.minecraft.world.item.BlockItem);
     }
 
     private static void openMovingDisplayEditor(Minecraft minecraft,
