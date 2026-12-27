@@ -88,7 +88,7 @@ final class ScreenSpill {
             double x = u * screen.columns(), y = v * screen.rows();
             BlockPos tile = screen.origin().relative(right, (int) x).relative(up, (int) y);
             if (!screen.contains(tile) || disabled.contains(tile.asLong())) continue;
-            Vec3 center = ScreenGeometry.origin(screen.origin(), facing)
+            Vec3 center = ScreenGeometry.screenOrigin(level, screen)
                     .add(ScreenGeometry.right(facing).scale(x)).add(ScreenGeometry.up(facing).scale(y));
             emitters.add(new Emitter(center, u, 1 - v));
         }

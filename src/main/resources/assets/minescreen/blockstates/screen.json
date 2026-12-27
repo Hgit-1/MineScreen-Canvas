@@ -1,10 +1,50 @@
 {
   "variants": {
-    "facing=north": {"model": "minescreen:block/screen"},
-    "facing=east": {"model": "minescreen:block/screen", "y": 90},
-    "facing=south": {"model": "minescreen:block/screen", "y": 180},
-    "facing=west": {"model": "minescreen:block/screen", "y": 270},
-    "facing=up": {"model": "minescreen:block/screen", "x": 270},
-    "facing=down": {"model": "minescreen:block/screen", "x": 90}
+    "facing=north,mount=wall": {
+      "model": "minescreen:block/screen_wall"
+    },
+    "facing=east,mount=wall": {
+      "model": "minescreen:block/screen_wall",
+      "y": 90
+    },
+    "facing=south,mount=wall": {
+      "model": "minescreen:block/screen_wall",
+      "y": 180
+    },
+    "facing=west,mount=wall": {
+      "model": "minescreen:block/screen_wall",
+      "y": 270
+    },
+    "facing=up,mount=wall": {
+      "model": "minescreen:block/screen_wall",
+      "x": 270
+    },
+    "facing=down,mount=wall": {
+      "model": "minescreen:block/screen_wall",
+      "x": 90
+    },
+    "facing=north,mount=center": {
+      "model": "minescreen:block/screen_center"
+    },
+    "facing=east,mount=center": {
+      "model": "minescreen:block/screen_center",
+      "y": 90
+    },
+    "facing=south,mount=center": {
+      "model": "minescreen:block/screen_center",
+      "y": 180
+    },
+    "facing=west,mount=center": {
+      "model": "minescreen:block/screen_center",
+      "y": 270
+    },
+    "facing=up,mount=center": {
+      "model": "minescreen:block/screen_center",
+      "x": 270
+    },
+    "facing=down,mount=center": {
+      "model": "minescreen:block/screen_center",
+      "x": 90
+    }
   }
 }

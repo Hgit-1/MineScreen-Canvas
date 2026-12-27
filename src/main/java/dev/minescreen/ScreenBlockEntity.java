@@ -85,9 +85,16 @@ public final class ScreenBlockEntity extends BlockEntity {
         return getBlockState().getValue(ScreenBlock.FACING);
     }
 
+    public TextDisplayBlock.MountMode mount() {
+        return getBlockState().hasProperty(ScreenBlock.MOUNT)
+                ? getBlockState().getValue(ScreenBlock.MOUNT)
+                : TextDisplayBlock.MountMode.WALL;
+    }
+
     /** Local lower-left point on the visible side, with a small offset to avoid z-fighting. */
     public Vec3 screenOrigin() {
-        return ScreenGeometry.origin(getBlockPos(), facing()).subtract(Vec3.atLowerCornerOf(getBlockPos()));
+        return ScreenGeometry.screenOrigin(level, getBlockPos(), facing())
+                .subtract(Vec3.atLowerCornerOf(getBlockPos()));
     }
 
     /** Screen-right axis as seen when looking at the visible side. */

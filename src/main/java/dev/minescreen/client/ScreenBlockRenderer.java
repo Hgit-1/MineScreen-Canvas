@@ -99,7 +99,7 @@ public final class ScreenBlockRenderer implements BlockEntityRenderer<ScreenBloc
             return;
         }
 
-        Vec3 groupOrigin = ScreenGeometry.origin(group.origin(), group.facing())
+        Vec3 groupOrigin = ScreenGeometry.screenOrigin(level, group)
                 .subtract(Vec3.atLowerCornerOf(blockEntity.getBlockPos()));
         Vec3 right = ScreenGeometry.right(group.facing());
         Vec3 up = ScreenGeometry.up(group.facing());
@@ -326,7 +326,7 @@ public final class ScreenBlockRenderer implements BlockEntityRenderer<ScreenBloc
             ScreenGroup group, dev.minescreen.client.content.ClientScreenProfile profile,
             ScreenContentManager.PanoramaRender panorama, PoseStack.Pose pose,
             MultiBufferSource buffers) {
-        Vec3 groupOrigin = ScreenGeometry.origin(group.origin(), group.facing())
+        Vec3 groupOrigin = ScreenGeometry.screenOrigin(level, group)
                 .subtract(Vec3.atLowerCornerOf(blockEntity.getBlockPos()));
         Vec3 rightVector = ScreenGeometry.right(group.facing());
         Vec3 upVector = ScreenGeometry.up(group.facing());

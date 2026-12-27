@@ -119,6 +119,7 @@ public final class ScreenGroupManager {
             Map<BlockPos, ScreenBlockEntity> byPos,
             Set<BlockPos> unvisited) {
         Direction facing = start.facing();
+        dev.minescreen.TextDisplayBlock.MountMode mount = start.mount();
         int plane = ScreenGeometry.planeCoordinate(start.getBlockPos(), facing);
         Direction right = ScreenGeometry.rightDirection(facing);
         Direction up = ScreenGeometry.upDirection(facing);
@@ -136,13 +137,14 @@ public final class ScreenGroupManager {
             ScreenBlockEntity screen = byPos.get(current);
             if (screen != null) {
                 if (screen.isLegacyAnchor() || screen.facing() != facing
+                        || screen.mount() != mount
                         || ScreenGeometry.planeCoordinate(current, facing) != plane
                         || !addedScreens.add(current)) {
                     continue;
                 }
                 component.add(screen);
                 for (Direction step : screenSteps) {
-                    enqueueScreen(current.relative(step), facing, plane, byPos, unvisited,
+                    enqueueScreen(current.relative(step), facing, mount, plane, byPos, unvisited,
                             visitedNodes, queue);
                 }
             }
@@ -150,11 +152,13 @@ public final class ScreenGroupManager {
         return component;
     }
 
-    private static void enqueueScreen(BlockPos pos, Direction facing, int plane,
+    private static void enqueueScreen(BlockPos pos, Direction facing,
+            dev.minescreen.TextDisplayBlock.MountMode mount, int plane,
             Map<BlockPos, ScreenBlockEntity> byPos, Set<BlockPos> unvisited,
             Set<BlockPos> visitedNodes, ArrayDeque<BlockPos> queue) {
         ScreenBlockEntity candidate = byPos.get(pos);
         if (candidate != null && !candidate.isLegacyAnchor() && candidate.facing() == facing
+                && candidate.mount() == mount
                 && ScreenGeometry.planeCoordinate(pos, facing) == plane
                 && visitedNodes.add(pos.immutable())) {
             unvisited.remove(pos);

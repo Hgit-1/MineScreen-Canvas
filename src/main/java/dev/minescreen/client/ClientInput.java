@@ -817,7 +817,7 @@ public final class ClientInput {
                 physicalU = clamp(physicalU, 0.0001D, 0.9999D);
                 physicalV = clamp(physicalV, 0.0001D, 0.9999D);
             }
-            Vec3 localPoint = ScreenGeometry.origin(group.origin(), group.facing())
+            Vec3 localPoint = ScreenGeometry.screenOrigin(Minecraft.getInstance().level, group)
                     .add(ScreenGeometry.right(group.facing())
                             .scale(physicalU * group.columns()))
                     .add(ScreenGeometry.up(group.facing())

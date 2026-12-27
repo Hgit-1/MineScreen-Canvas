@@ -80,7 +80,7 @@ final class ScreenOptics {
         if (!enabled || !ScreenPowerManager.isPowered(parent)) return;
         ScreenGroup screen = canvas.group();
         Vec3 eye = Minecraft.getInstance().gameRenderer.getMainCamera().getPosition();
-        Vec3 origin = ScreenGeometry.origin(screen.origin(), screen.facing());
+        Vec3 origin = ScreenGeometry.screenOrigin(level, screen);
         Vec3 normal = ScreenGeometry.normal(screen.facing());
         if (normal.dot(eye.subtract(origin)) <= 0 || screen.bounds().distanceToSqr(eye) > 20 * 20
                 || screen.columns() > 32 || screen.rows() > 32 || screen.tiles().size() > 256) return;
@@ -107,7 +107,7 @@ final class ScreenOptics {
         Direction facing = screen.facing();
         Direction horizontal = ScreenGeometry.rightDirection(facing), vertical = ScreenGeometry.upDirection(facing);
         Vec3 right = ScreenGeometry.right(facing), up = ScreenGeometry.up(facing), normal = ScreenGeometry.normal(facing);
-        Vec3 origin = ScreenGeometry.origin(screen.origin(), facing).add(normal.scale(0.0015));
+        Vec3 origin = ScreenGeometry.screenOrigin(level, screen).add(normal.scale(0.0015));
         int stride = screen.columns() + 1;
         if (previousEye == null || (reflectedAt != level.getGameTime() &&
                 (previousEye.distanceToSqr(eye) > 0.0025 || level.getGameTime() - reflectedAt >= 8))) {
