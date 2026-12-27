@@ -399,6 +399,7 @@ public final class CreateTrainScheduleServerBridge
     private static List<BlockPos> connectedTrafficTiles(Contraption contraption, BlockPos start,
             BlockState selected) {
         Direction facing = selected.getValue(dev.minescreen.TextDisplayBlock.FACING);
+        dev.minescreen.TextDisplayBlock.MountMode mount = selected.getValue(dev.minescreen.TextDisplayBlock.MOUNT);
         Direction right = dev.minescreen.ScreenGeometry.rightDirection(facing);
         ArrayDeque<BlockPos> open = new ArrayDeque<>();
         Set<BlockPos> visited = new HashSet<>();
@@ -409,7 +410,8 @@ public final class CreateTrainScheduleServerBridge
             StructureTemplate.StructureBlockInfo info = contraption.getBlocks().get(current);
             if (info == null || !info.state().is(
                     dev.minescreen.MineScreen.TRAFFIC_DISPLAY_BLOCK.get())
-                    || info.state().getValue(dev.minescreen.TextDisplayBlock.FACING) != facing) {
+                    || info.state().getValue(dev.minescreen.TextDisplayBlock.FACING) != facing
+                    || info.state().getValue(dev.minescreen.TextDisplayBlock.MOUNT) != mount) {
                 continue;
             }
             visited.add(current.immutable());

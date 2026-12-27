@@ -23,6 +23,7 @@ public final class TextDisplayGroupResolver {
         net.minecraft.world.level.block.Block sourceBlock = source.getBlock();
         boolean traffic = source.is(MineScreen.TRAFFIC_DISPLAY_BLOCK.get());
         Direction facing = source.getValue(TextDisplayBlock.FACING);
+        TextDisplayBlock.MountMode mount = source.getValue(TextDisplayBlock.MOUNT);
         Direction right = ScreenGeometry.rightDirection(facing);
         Direction up = ScreenGeometry.upDirection(facing);
         Set<BlockPos> visited = new HashSet<>();
@@ -37,6 +38,7 @@ public final class TextDisplayGroupResolver {
             if (!isBoard(state)
                     || state.getBlock() != sourceBlock
                     || state.getValue(TextDisplayBlock.FACING) != facing
+                    || state.getValue(TextDisplayBlock.MOUNT) != mount
                     || state.is(MineScreen.TRAFFIC_DISPLAY_BLOCK.get()) != traffic) {
                 continue;
             }

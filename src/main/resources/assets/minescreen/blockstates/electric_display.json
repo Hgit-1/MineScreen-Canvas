@@ -1,8 +1,426 @@
 {
-  "variants": {
-    "facing=north": {"model": "minescreen:block/electric_display"},
-    "facing=east": {"model": "minescreen:block/electric_display", "y": 90},
-    "facing=south": {"model": "minescreen:block/electric_display", "y": 180},
-    "facing=west": {"model": "minescreen:block/electric_display", "y": 270}
-  }
+  "multipart": [
+    {
+      "when": {
+        "facing": "north",
+        "mount": "wall"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_wall_core"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "mount": "wall",
+        "up": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_wall_bezel_top"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "mount": "wall",
+        "down": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_wall_bezel_bottom"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "mount": "wall",
+        "left": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_wall_bezel_left"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "mount": "wall",
+        "right": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_wall_bezel_right"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "mount": "center"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_center_core"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "mount": "center",
+        "up": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_center_bezel_top"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "mount": "center",
+        "down": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_center_bezel_bottom"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "mount": "center",
+        "left": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_center_bezel_left"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "mount": "center",
+        "right": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_center_bezel_right"
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "mount": "wall"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_wall_core",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "mount": "wall",
+        "up": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_wall_bezel_top",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "mount": "wall",
+        "down": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_wall_bezel_bottom",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "mount": "wall",
+        "left": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_wall_bezel_left",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "mount": "wall",
+        "right": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_wall_bezel_right",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "mount": "center"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_center_core",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "mount": "center",
+        "up": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_center_bezel_top",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "mount": "center",
+        "down": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_center_bezel_bottom",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "mount": "center",
+        "left": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_center_bezel_left",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "mount": "center",
+        "right": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_center_bezel_right",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "mount": "wall"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_wall_core",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "mount": "wall",
+        "up": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_wall_bezel_top",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "mount": "wall",
+        "down": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_wall_bezel_bottom",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "mount": "wall",
+        "left": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_wall_bezel_left",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "mount": "wall",
+        "right": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_wall_bezel_right",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "mount": "center"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_center_core",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "mount": "center",
+        "up": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_center_bezel_top",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "mount": "center",
+        "down": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_center_bezel_bottom",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "mount": "center",
+        "left": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_center_bezel_left",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "mount": "center",
+        "right": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_center_bezel_right",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "mount": "wall"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_wall_core",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "mount": "wall",
+        "up": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_wall_bezel_top",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "mount": "wall",
+        "down": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_wall_bezel_bottom",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "mount": "wall",
+        "left": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_wall_bezel_left",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "mount": "wall",
+        "right": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_wall_bezel_right",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "mount": "center"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_center_core",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "mount": "center",
+        "up": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_center_bezel_top",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "mount": "center",
+        "down": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_center_bezel_bottom",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "mount": "center",
+        "left": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_center_bezel_left",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "mount": "center",
+        "right": "false"
+      },
+      "apply": {
+        "model": "minescreen:block/electric_display_center_bezel_right",
+        "y": 270
+      }
+    }
+  ]
 }
