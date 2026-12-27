@@ -1,5 +1,6 @@
 package dev.minescreen.client.video;
 
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 
 import com.mojang.blaze3d.platform.NativeImage;
@@ -11,23 +12,34 @@ public final class FrameRingBuffer implements AutoCloseable {
     private static final int READY = 2;
     private static final int RENDERING = 3;
 
+    private final int width;
+    private final int height;
+    private final AtomicInteger latest = new AtomicInteger(-1);
     private final NativeImage[] images;
     private final AtomicIntegerArray states;
     private final long[] ptsMicros;
 
     public FrameRingBuffer(int width, int height) {
+        this.width = width;
+        this.height = height;
         images = new NativeImage[3];
         states = new AtomicIntegerArray(images.length);
         ptsMicros = new long[images.length];
-        for (int i = 0; i < images.length; i++) {
-            images[i] = new NativeImage(NativeImage.Format.RGBA, width, height, false);
-            states.set(i, FREE);
-        }
     }
 
     public NativeImage acquireWritable() {
+        return acquireWritable(width, height);
+    }
+
+    // Only resize a slot owned by the writer. The renderer can still be using an older size.
+    NativeImage acquireWritable(int frameWidth, int frameHeight) {
         for (int i = 0; i < states.length(); i++) {
             if (states.compareAndSet(i, FREE, WRITING)) {
+                NativeImage image = images[i];
+                if (image == null || image.getWidth() != frameWidth || image.getHeight() != frameHeight) {
+                    if (image != null) image.close();
+                    images[i] = new NativeImage(NativeImage.Format.RGBA, frameWidth, frameHeight, false);
+                }
                 return images[i];
             }
         }
@@ -36,8 +48,12 @@ public final class FrameRingBuffer implements AutoCloseable {
 
     public void publish(NativeImage image, long ptsMicros) {
         int slot = indexOf(image);
-        ptsMicros(slot, ptsMicros);
+        this.ptsMicros[slot] = ptsMicros;
         states.set(slot, READY);
+        // Only the thread that removes a published slot owns it. Recycle superseded frames
+        // immediately, even when rendering stalls or the timestamp wraps at a loop boundary.
+        int previous = latest.getAndSet(slot);
+        if (previous >= 0) states.set(previous, FREE);
     }
 
     /** Returns an acquired slot when conversion fails before it can be published. */
@@ -47,22 +63,10 @@ public final class FrameRingBuffer implements AutoCloseable {
     }
 
     public VideoFrame pollLatest() {
-        int selected = -1;
-        long selectedPts = Long.MIN_VALUE;
-        for (int i = 0; i < states.length(); i++) {
-            if (states.compareAndSet(i, READY, RENDERING)) {
-                if (ptsMicros[i] >= selectedPts) {
-                    if (selected >= 0) {
-                        states.set(selected, FREE);
-                    }
-                    selected = i;
-                    selectedPts = ptsMicros[i];
-                } else {
-                    states.set(i, FREE);
-                }
-            }
-        }
-        return selected < 0 ? null : new VideoFrame(images[selected], selectedPts, selected);
+        int slot = latest.getAndSet(-1);
+        if (slot < 0) return null;
+        states.set(slot, RENDERING);
+        return new VideoFrame(images[slot], ptsMicros[slot], slot);
     }
 
     public void release(VideoFrame frame) {
@@ -78,14 +82,10 @@ public final class FrameRingBuffer implements AutoCloseable {
         throw new IllegalArgumentException("Frame does not belong to this ring");
     }
 
-    private void ptsMicros(int slot, long value) {
-        ptsMicros[slot] = value;
-    }
-
     @Override
     public void close() {
         for (NativeImage image : images) {
-            image.close();
+            if (image != null) image.close();
         }
     }
 }

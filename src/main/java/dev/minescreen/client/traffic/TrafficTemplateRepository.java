@@ -56,6 +56,7 @@ public final class TrafficTemplateRepository {
     private static final int MAX_SCENE_ELEMENTS = 256;
     private static final java.util.regex.Pattern UNRESOLVED_PLACEHOLDER =
             java.util.regex.Pattern.compile("\\$\\{[a-zA-Z0-9_.-]{1,64}}");
+    private static final Map<String, Template> BUILTINS = builtins();
     private static final Map<String, Template> TEMPLATES = new HashMap<>();
     private static final Map<Path, CachedTemplate> FOLDER_CACHE = new HashMap<>();
     private static final Map<Path, CachedSynchronizedTemplate> SYNC_FOLDER_CACHE = new HashMap<>();
@@ -68,20 +69,25 @@ public final class TrafficTemplateRepository {
 
     public static Template resolve(String id) {
         String safe = safeId(id);
-        for (Template builtin : Template.MELBOURNE_TEMPLATES) {
-            if (safe.equals(builtin.id())) {
-                return TEMPLATES.getOrDefault(safe, builtin);
-            }
-        }
-        return TEMPLATES.getOrDefault(safe, Template.BUILTIN);
+        return TEMPLATES.getOrDefault(safe, BUILTINS.getOrDefault(safe, Template.BUILTIN));
     }
 
-    public static List<Template> availableTemplates() {
+    private static Map<String, Template> builtins() {
         Map<String, Template> all = new java.util.LinkedHashMap<>();
-        all.put(Template.BUILTIN.id(), Template.BUILTIN);
+        for (LcdStyle style : LcdStyle.values()) {
+            all.put(style.id, LcdStyle.resolve(style.id));
+        }
         for (Template builtin : Template.MELBOURNE_TEMPLATES) {
             all.put(builtin.id(), builtin);
         }
+        for (JrLcdStyle style : JrLcdStyle.values()) {
+            all.put(style.id, style.template);
+        }
+        return java.util.Collections.unmodifiableMap(all);
+    }
+
+    public static List<Template> availableTemplates() {
+        Map<String, Template> all = new java.util.LinkedHashMap<>(BUILTINS);
         TEMPLATES.values().stream()
                 .sorted(java.util.Comparator.comparing(Template::id))
                 .forEach(template -> all.putIfAbsent(template.id(), template));
@@ -144,7 +150,7 @@ public final class TrafficTemplateRepository {
     public static void updateStationBindings(String id, Map<String, String> bindings)
             throws IOException {
         String safe = requireSafeId(id);
-        if (safe.equals(Template.BUILTIN.id())) {
+        if (BUILTINS.containsKey(safe)) {
             throw new IOException("Import a JS/JSON template before configuring station aliases");
         }
         Path folder = safeTemplateFolder(templateRoot().toAbsolutePath().normalize(), safe);
@@ -214,8 +220,7 @@ public final class TrafficTemplateRepository {
         Map<String, Template> loaded = new HashMap<>();
         Map<String, SynchronizedTemplate> synchronizedLoaded = new HashMap<>();
         Set<Path> activeFolders = new HashSet<>();
-        loaded.put(Template.BUILTIN.id(), Template.BUILTIN);
-        loaded.put(Template.MELBOURNE_METRO.id(), Template.MELBOURNE_METRO);
+        loaded.putAll(BUILTINS);
         try {
             Files.createDirectories(root);
             try (var directories = Files.list(root)) {
@@ -237,7 +242,7 @@ public final class TrafficTemplateRepository {
                                 FOLDER_CACHE.remove(normalized);
                             }
                         }
-                        if (template != null && !template.id().equals(Template.BUILTIN.id())) {
+                        if (template != null && !BUILTINS.containsKey(template.id())) {
                             loaded.putIfAbsent(template.id(), template);
                             CachedSynchronizedTemplate synchronizedTemplate =
                                     SYNC_FOLDER_CACHE.get(normalized);
@@ -301,6 +306,7 @@ public final class TrafficTemplateRepository {
     public static void installSynchronizedTemplate(String id, String sha256, byte[] bytes)
             throws IOException {
         String safe = requireSafeId(id);
+        if (BUILTINS.containsKey(safe)) throw new IOException("Reserved template id");
         TrafficTemplateManifest.validate(safe, bytes);
         if (!TrafficTemplateManifest.sha256(bytes).equals(sha256)) {
             throw new IOException("Traffic template hash mismatch");
@@ -426,7 +432,7 @@ public final class TrafficTemplateRepository {
         String fallback = source.getParent() == null ? "imported_template"
                 : source.getParent().getFileName().toString();
         String id = requireSafeId(string(json, "id", fallback));
-        if (id.equals(Template.BUILTIN.id())) throw new IOException("Reserved template id");
+        if (BUILTINS.containsKey(id)) throw new IOException("Reserved template id");
         String layout = string(json, "layout", "builtin_transit_v1");
         if (!layout.equals("builtin_transit_v1") && !layout.equals("script_scene_v1")
                 && !layout.equals("rmp_native_v1")) {
@@ -552,7 +558,7 @@ public final class TrafficTemplateRepository {
             // or a third-party manager. Import normally stores the normalized unwrapped object.
             JsonObject json = unwrapManifest(stored);
             String id = safeId(string(json, "id", folder.getFileName().toString()));
-            if (id.equals(Template.BUILTIN.id())) return null;
+            if (BUILTINS.containsKey(id)) return null;
             String name = string(json, "name", id);
             int background = color(json, "background_color", 0xFF101820);
             int text = color(json, "text_color", 0xFFFFFFFF);
@@ -914,9 +920,17 @@ public final class TrafficTemplateRepository {
                         limited(entry.getValue().getAsString(), 256));
             }
         }
+        // The initial E235 exports predate scene_profile. Keep those installed pages usable.
+        String id = string(json, "id", "");
+        boolean jrLcd = "jr_east_lcd_v1".equals(string(json, "scene_profile", ""))
+                || id.equals("jr_east_yamanote_lcd_reconstruction") || id.startsWith("jy_e235_");
+        if (jrLcd) {
+            // Door and ceiling displays have no editable current-stop field.
+            placeholderDefaults.putIfAbsent("current", limited(defaults(json).currentStop(), 256));
+        }
         return new TrafficMetadata(direction, List.copyOf(profiles), Map.copyOf(directions),
                 List.copyOf(stationTimes), arrivalMetadata, coordinate,
-                Map.copyOf(stationBindings), Map.copyOf(placeholderDefaults));
+                Map.copyOf(stationBindings), Map.copyOf(placeholderDefaults), jrLcd);
     }
 
     /**
@@ -1066,6 +1080,11 @@ public final class TrafficTemplateRepository {
                 MELBOURNE_METRO, MELBOURNE_CONCOURSE, MELBOURNE_CONCOURSE_SPLIT,
                 MELBOURNE_WAYFINDING, MELBOURNE_CABIN_AUTO, MELBOURNE_CABIN_MAP,
                 MELBOURNE_CABIN_NEXT);
+
+        public Template forRole(boolean onboard) {
+            if (!MELBOURNE_TEMPLATES.contains(this) || id.startsWith("melbourne_cabin") == onboard) return this;
+            return onboard ? MELBOURNE_CABIN_AUTO : MELBOURNE_METRO;
+        }
     }
 
     public record TextSequence(List<TextFrame> frames, boolean loop, int defaultDurationTicks,
@@ -1083,11 +1102,12 @@ public final class TrafficTemplateRepository {
     public record TrafficMetadata(String activeDirection, List<LanguageProfile> languageProfiles,
             Map<String, DirectionProfile> directions, List<StationTime> stationTimes,
             ArrivalMetadata arrival, CoordinateBinding coordinateBinding,
-            Map<String, String> stationBindings, Map<String, String> placeholderDefaults) {
+            Map<String, String> stationBindings, Map<String, String> placeholderDefaults,
+            boolean jrLcd) {
         public static final TrafficMetadata EMPTY = new TrafficMetadata("up", List.of(), Map.of(),
                 List.of(), new ArrivalMetadata(false, "arrival", ""),
                 new CoordinateBinding("", "", List.of(), "minecraft:overworld", 0, 0, 0, 0,
-                        false), Map.of(), Map.of());
+                        false), Map.of(), Map.of(), false);
     }
 
     public record LanguageProfile(String id, String primary, String secondary) {}
@@ -1113,6 +1133,10 @@ public final class TrafficTemplateRepository {
     public record SceneElement(String type, double x, double y, double x2, double y2,
             double width, double height, double maxWidth, int color, float size, float rotation,
             String text, String align, boolean vertical, boolean bold) {
+        /** Preserve the depth envelope without flattening layers 67 through 256. */
+        public static float depth(int index, int count) {
+            return 0.01F + index * Math.min(0.015F, 0.98F / Math.max(1, count - 1));
+        }
     }
 
     private record CachedTemplate(long fingerprint, Template template) {

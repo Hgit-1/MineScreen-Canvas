@@ -37,6 +37,8 @@ public final class ScreenBlockEntity extends BlockEntity {
         super.onLoad();
         if (level != null && level.isClientSide) {
             LoadedScreenIndex.add(this);
+        } else if (level instanceof net.minecraft.server.level.ServerLevel server) {
+            ScreenBlockLight.track(server, worldPosition);
         }
     }
 
@@ -44,6 +46,8 @@ public final class ScreenBlockEntity extends BlockEntity {
     public void setRemoved() {
         if (level != null && level.isClientSide) {
             LoadedScreenIndex.remove(this);
+        } else if (level instanceof net.minecraft.server.level.ServerLevel server) {
+            ScreenBlockLight.untrack(server, worldPosition);
         }
         super.setRemoved();
     }

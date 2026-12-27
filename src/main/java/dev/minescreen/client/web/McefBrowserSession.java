@@ -1,6 +1,8 @@
 package dev.minescreen.client.web;
 
+import java.awt.Rectangle;
 import java.net.URI;
+import java.nio.ByteBuffer;
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
@@ -11,9 +13,14 @@ import java.util.ArrayDeque;
 import com.cinemamod.mcef.MCEF;
 import com.cinemamod.mcef.MCEFBrowser;
 import com.mojang.blaze3d.systems.RenderSystem;
+import org.cef.browser.CefBrowser;
+import org.lwjgl.opengl.GL;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL33;
 
 import dev.minescreen.MineScreenConfig;
 import dev.minescreen.ScreenGroup;
+import dev.minescreen.client.ScreenLightColors;
 import dev.minescreen.client.ScreenRenderType;
 import dev.minescreen.client.ScreenTextureManager;
 import dev.minescreen.client.ScreenVisibility;
@@ -23,6 +30,7 @@ import dev.minescreen.client.content.ScreenContentType;
 import dev.minescreen.client.content.ScreenRenderSource;
 import dev.minescreen.client.content.ScreenResolution;
 import dev.minescreen.client.content.WebSplitLayout;
+import dev.minescreen.network.WebPeerActionPolicy;
 import net.minecraft.client.Minecraft;
 
 /** One multi-tab off-screen Chromium session per joined screen group. */
@@ -46,6 +54,7 @@ public final class McefBrowserSession implements BrowserSession {
     private int height;
     private boolean closed;
     private boolean focused;
+    private long lastRenderedNanos;
     private String lastPopupUrl = "";
     private long lastPopupNanos;
     private int lastMouseX = -1;
@@ -59,6 +68,7 @@ public final class McefBrowserSession implements BrowserSession {
     private MCEFBrowser pointerLockBrowser;
     private double pointerLockX;
     private double pointerLockY;
+    private boolean remotePointerPositionInitialized;
     private long nextVolumeApplyNanos;
 
     public McefBrowserSession(ScreenGroup group, ClientScreenProfile profile) {
@@ -107,7 +117,21 @@ public final class McefBrowserSession implements BrowserSession {
     }
 
     @Override
+    public int currentLightLevel() {
+        if (peer != null && peer.usesRemoteFrame()) return peer.currentLightLevel();
+        int level = 0;
+        for (int index : visibleTabIndices()) {
+            Tab tab = tabs.get(index);
+            if (!tab.blank && !tab.status.loading() && !tab.status.failed()) {
+                level = Math.max(level, tab.browser.light.level());
+            }
+        }
+        return level;
+    }
+
+    @Override
     public ScreenRenderSource renderSource() {
+        lastRenderedNanos = System.nanoTime();
         if (peer != null) {
             ScreenRenderSource distributed = peer.renderSource();
             if (distributed != null) {
@@ -121,13 +145,11 @@ public final class McefBrowserSession implements BrowserSession {
             Tab tab = tabs.get(indices.get(paneIndex));
             int textureId = tab.browser.getRenderer().getTextureID();
             float[] area = bounds.get(paneIndex);
-            if (tab.status.loading() || tab.status.failed() || textureId <= 0) {
-                ScreenRenderSource status = tab.status.renderSource();
+            if (tab.blank || tab.status.loading() || tab.status.failed() || textureId <= 0) {
+                ScreenRenderSource status = tab.blank && !tab.status.loading() && !tab.status.failed()
+                        ? ScreenTextureManager.blackRenderSource() : tab.status.renderSource();
                 panes.add(new ScreenRenderSource.Pane(area[0], area[1], area[2], area[3],
                         status.renderType(), status::bind, false));
-                continue;
-            }
-            if (textureId <= 0) {
                 continue;
             }
             if (tab.lastTextureId > 0 && tab.lastTextureId != textureId) {
@@ -145,24 +167,28 @@ public final class McefBrowserSession implements BrowserSession {
     @Override
     public void tick(ScreenGroup group) {
         this.group = group;
-        boolean visible = ScreenVisibility.evaluate(group).active();
+        boolean visible = ScreenVisibility.activeOrRecentlyRendered(group, lastRenderedNanos);
         if (visible && !pendingInitialTabs.isEmpty() && tabs.size() < maxTabs()) {
             createTab(pendingInitialTabs.removeFirst(), false);
         }
         Tab active = active();
         int activeTexture = active.browser.getRenderer().getTextureID();
-        int captureWidth = width;
-        int captureHeight = height;
         if (peer != null && visible
                 && (active.status.loading() || active.status.failed() || activeTexture <= 0)) {
             activeTexture = active.status.textureIdForCapture();
-            captureWidth = active.status.width();
-            captureHeight = active.status.height();
         }
         if (peer != null) {
-            peer.tick(group, activeTexture, captureWidth, captureHeight, localTabs(), visible);
+            peer.tick(group, activeTexture, width, height, localTabs(), visible,
+                    splitLayout == WebSplitLayout.SINGLE, localPointerLockRequested());
         }
         boolean distributed = peer != null && peer.usesRemoteFrame();
+        boolean remotePointerLocked = peer != null && peer.remotePointerLocked();
+        if (!remotePointerLocked) {
+            remotePointerPositionInitialized = false;
+        } else if (focused && !remotePointerPositionInitialized) {
+            initializeRemotePointerPosition();
+            dev.minescreen.client.ClientInput.centerViewForPointerLock();
+        }
         boolean distributionChanged = distributedFrame != distributed;
         distributedFrame = distributed;
         List<Integer> visibleTabs = visibleTabIndices();
@@ -176,13 +202,10 @@ public final class McefBrowserSession implements BrowserSession {
                 // MCEF may complete an extremely fast cached navigation before MineScreen has
                 // registered its handler. isLoading() is the authoritative fallback in that race.
                 tab.status.ready(browser.getURL());
+                nextVolumeApplyNanos = 0L;
             }
-            // MCEF browser controls use Minecraft's OS cursor as an independent pointer. World
-            // screens deliberately have exactly one pointer -- the crosshair ray -- so keep those
-            // controls and cursor callbacks disabled even if another integration changed them.
-            browser.useBrowserControls(false);
-            browser.setCursorChangeListener(IGNORE_CURSOR);
-            browser.setWindowVisibility(!distributed && visible && visibleTabs.contains(i));
+            tab.blank = BrowserSession.blankPage(browser.getURL());
+            tab.setVisible(!distributed && visible && visibleTabs.contains(i));
         }
         if (!distributed) {
             synchronizeActiveNavigation(stateGroup);
@@ -190,10 +213,10 @@ public final class McefBrowserSession implements BrowserSession {
         long now = System.nanoTime();
         float nextDistanceGain = SpeakerLinkResolver.gain(stateGroup);
         boolean attenuationChanged = Math.abs(nextDistanceGain - distanceGain) >= 0.01F;
-        distanceGain = nextDistanceGain;
         if (distributionChanged || attenuationChanged || now >= nextVolumeApplyNanos) {
+            distanceGain = nextDistanceGain;
             applyWebVolume();
-            nextVolumeApplyNanos = now + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(250L);
+            nextVolumeApplyNanos = now + java.util.concurrent.TimeUnit.SECONDS.toNanos(2L);
         }
     }
 
@@ -373,7 +396,7 @@ public final class McefBrowserSession implements BrowserSession {
             return;
         }
         if (activeTab >= 0 && activeTab < tabs.size() && activeTab != index) {
-            cancelPointerLock();
+            cancelPointerLockLocal();
             tabs.get(activeTab).browser.setFocus(false);
         }
         activeTab = index;
@@ -416,7 +439,20 @@ public final class McefBrowserSession implements BrowserSession {
 
     @Override
     public void setSplitLayout(WebSplitLayout layout) {
-        splitLayout = layout == null ? WebSplitLayout.SINGLE : layout;
+        WebSplitLayout next = layout == null ? WebSplitLayout.SINGLE : layout;
+        profile.webSplitLayout = next;
+        if (peer != null && peer.sendCommand(output -> {
+            output.writeByte(WebPeerSession.COMMAND_SET_SPLIT_LAYOUT);
+            output.writeByte(next.ordinal());
+        })) {
+            if (!peer.root()) setSplitLayoutLocal(next);
+            return;
+        }
+        setSplitLayoutLocal(next);
+    }
+
+    private void setSplitLayoutLocal(WebSplitLayout layout) {
+        splitLayout = layout;
         profile.webSplitLayout = splitLayout;
         ensureActiveTabVisible();
         applyLayoutSizes();
@@ -433,12 +469,14 @@ public final class McefBrowserSession implements BrowserSession {
 
     @Override
     public int inputWidth() {
-        return width;
+        int distributed = peer == null ? 0 : peer.remoteInputWidth();
+        return distributed > 0 ? distributed : width;
     }
 
     @Override
     public int inputHeight() {
-        return height;
+        int distributed = peer == null ? 0 : peer.remoteInputHeight();
+        return distributed > 0 ? distributed : height;
     }
 
     @Override
@@ -470,53 +508,60 @@ public final class McefBrowserSession implements BrowserSession {
 
     @Override
     public void mousePress(int x, int y, int button) {
-        if (focused && pointerLockRequested()) {
-            pointerLockBrowser.sendMousePress((int) Math.round(pointerLockX),
-                    (int) Math.round(pointerLockY), button);
-            return;
-        }
+        boolean localLocked = focused && localPointerLockRequested();
+        boolean remoteLocked = focused && peer != null && peer.remotePointerLocked();
+        boolean locked = localLocked || remoteLocked;
+        int targetX = locked ? (int) Math.round(pointerLockX) : x;
+        int targetY = locked ? (int) Math.round(pointerLockY) : y;
         if (peer == null || !peer.sendInput(output -> {
             output.writeByte(WebPeerSession.INPUT_MOUSE_PRESS);
-            output.writeInt(x);
-            output.writeInt(y);
+            output.writeInt(targetX);
+            output.writeInt(targetY);
             output.writeInt(button);
         })) {
-            sendMousePressLocal(x, y, button);
+            if (localLocked) pointerLockBrowser.sendMousePress(targetX, targetY, button);
+            else if (remoteLocked) return;
+            else sendMousePressLocal(x, y, button);
         }
     }
 
     @Override
     public void mouseRelease(int x, int y, int button) {
-        if (focused && pointerLockRequested()) {
-            pointerLockBrowser.sendMouseRelease((int) Math.round(pointerLockX),
-                    (int) Math.round(pointerLockY), button);
-            return;
-        }
+        boolean localLocked = focused && localPointerLockRequested();
+        boolean remoteLocked = focused && peer != null && peer.remotePointerLocked();
+        boolean locked = localLocked || remoteLocked;
+        int targetX = locked ? (int) Math.round(pointerLockX) : x;
+        int targetY = locked ? (int) Math.round(pointerLockY) : y;
         if (peer == null || !peer.sendInput(output -> {
             output.writeByte(WebPeerSession.INPUT_MOUSE_RELEASE);
-            output.writeInt(x);
-            output.writeInt(y);
+            output.writeInt(targetX);
+            output.writeInt(targetY);
             output.writeInt(button);
         })) {
-            sendMouseReleaseLocal(x, y, button);
+            if (localLocked) pointerLockBrowser.sendMouseRelease(targetX, targetY, button);
+            else if (remoteLocked) return;
+            else sendMouseReleaseLocal(x, y, button);
         }
     }
 
     @Override
     public void mouseWheel(int x, int y, double amount, int modifiers) {
-        if (focused && pointerLockRequested()) {
-            pointerLockBrowser.sendMouseWheel((int) Math.round(pointerLockX),
-                    (int) Math.round(pointerLockY), amount, modifiers);
-            return;
-        }
+        boolean localLocked = focused && localPointerLockRequested();
+        boolean remoteLocked = focused && peer != null && peer.remotePointerLocked();
+        boolean locked = localLocked || remoteLocked;
+        int targetX = locked ? (int) Math.round(pointerLockX) : x;
+        int targetY = locked ? (int) Math.round(pointerLockY) : y;
         if (peer == null || !peer.sendInput(output -> {
             output.writeByte(WebPeerSession.INPUT_MOUSE_WHEEL);
-            output.writeInt(x);
-            output.writeInt(y);
+            output.writeInt(targetX);
+            output.writeInt(targetY);
             output.writeDouble(amount);
             output.writeInt(modifiers);
         })) {
-            sendMouseWheelLocal(x, y, amount, modifiers);
+            if (localLocked) {
+                pointerLockBrowser.sendMouseWheel(targetX, targetY, amount, modifiers);
+            } else if (remoteLocked) return;
+            else sendMouseWheelLocal(x, y, amount, modifiers);
         }
     }
 
@@ -557,8 +602,8 @@ public final class McefBrowserSession implements BrowserSession {
 
     @Override
     public boolean pointerLockRequested() {
-        return pointerLockBrowser != null && !closed && !tabs.isEmpty()
-                && active().browser == pointerLockBrowser;
+        return localPointerLockRequested()
+                || peer != null && peer.remotePointerLocked();
     }
 
     @Override
@@ -566,20 +611,55 @@ public final class McefBrowserSession implements BrowserSession {
         if (!pointerLockRequested() || deltaX == 0.0D && deltaY == 0.0D) {
             return;
         }
+        boolean remote = peer != null && peer.remotePointerLocked();
+        if (remote && !remotePointerPositionInitialized) initializeRemotePointerPosition();
         Tab active = active();
-        pointerLockX = wrapPointer(pointerLockX + deltaX, active.viewportWidth);
-        pointerLockY = wrapPointer(pointerLockY + deltaY, active.viewportHeight);
-        pointerLockBrowser.sendMouseMove((int) Math.round(pointerLockX),
-                (int) Math.round(pointerLockY));
+        int pointerWidth = remote ? Math.max(1, inputWidth()) : active.viewportWidth;
+        int pointerHeight = remote ? Math.max(1, inputHeight()) : active.viewportHeight;
+        pointerLockX = wrapPointer(pointerLockX + deltaX, pointerWidth);
+        pointerLockY = wrapPointer(pointerLockY + deltaY, pointerHeight);
+        int targetX = (int) Math.round(pointerLockX);
+        int targetY = (int) Math.round(pointerLockY);
+        if (peer == null || !peer.sendInput(output -> {
+            output.writeByte(WebPeerSession.INPUT_MOUSE_MOVE);
+            output.writeInt(targetX);
+            output.writeInt(targetY);
+        })) {
+            if (localPointerLockRequested()) {
+                pointerLockBrowser.sendMouseMove(targetX, targetY);
+            }
+        }
     }
 
     @Override
     public void cancelPointerLock() {
+        if (peer != null) {
+            peer.sendInput(output ->
+                    output.writeByte(WebPeerSession.INPUT_CANCEL_POINTER_LOCK));
+        }
+        // Escape must always release this client's input capture, even if the server is gone or
+        // rejects the best-effort request to release the elected root's DOM lock.
+        cancelPointerLockLocal();
+    }
+
+    private void cancelPointerLockLocal() {
+        remotePointerPositionInitialized = false;
         MCEFBrowser locked = pointerLockBrowser;
         pointerLockBrowser = null;
         if (locked != null) {
             BrowserRequestPolicy.exitPointerLock(locked);
         }
+    }
+
+    private boolean localPointerLockRequested() {
+        return pointerLockBrowser != null && !closed && !tabs.isEmpty()
+                && active().browser == pointerLockBrowser;
+    }
+
+    private void initializeRemotePointerPosition() {
+        pointerLockX = Math.max(1, inputWidth()) / 2.0D;
+        pointerLockY = Math.max(1, inputHeight()) / 2.0D;
+        remotePointerPositionInitialized = true;
     }
 
     private static double wrapPointer(double value, int extent) {
@@ -604,7 +684,7 @@ public final class McefBrowserSession implements BrowserSession {
             return;
         }
         closed = true;
-        cancelPointerLock();
+        cancelPointerLockLocal();
         if (peer != null) {
             WebPeerService.close(peer, group);
         }
@@ -614,13 +694,19 @@ public final class McefBrowserSession implements BrowserSession {
     }
 
     private void createTab(String url, boolean activate) {
-        MCEFBrowser browser = MCEF.createBrowser(url, false, width, height);
-        // MCEF.createBrowser already creates the native browser. Calling createImmediately a
-        // second time can leave navigation/renderer state associated with the wrong tab.
+        boolean foreground = activate || splitLayout != WebSplitLayout.SINGLE;
+        int initialWidth = foreground ? width : BACKGROUND_TAB_SIZE;
+        int initialHeight = foreground ? height : BACKGROUND_TAB_SIZE;
+        // Match MCEF.createBrowser's lifecycle exactly once, with access to the CPU paint buffer.
+        PanelBrowser browser = new PanelBrowser(url);
+        browser.setCloseAllowed();
+        browser.createImmediately();
+        browser.resize(initialWidth, initialHeight);
         browser.useBrowserControls(false);
         browser.setCursorChangeListener(IGNORE_CURSOR);
-        browser.setWindowVisibility(false);
-        Tab tab = new Tab(browser, new BrowserStatusTexture(stateGroup.groupId(), width, height));
+        Tab tab = new Tab(browser, new BrowserStatusTexture(stateGroup.groupId(), initialWidth, initialHeight));
+        tab.viewportWidth = initialWidth;
+        tab.viewportHeight = initialHeight;
         markLoading(tab, url);
         tabs.add(tab);
         BrowserRequestPolicy.registerNewTabHandler(browser, this::queuePopupTab);
@@ -630,13 +716,16 @@ public final class McefBrowserSession implements BrowserSession {
                 state -> onLoadStateChanged(browser, state));
         BrowserRequestPolicy.installTabHooks(browser);
         if (activate) {
-            activateTab(tabs.size() - 1);
+            activateTabLocal(tabs.size() - 1);
         }
         applyLayoutSizes();
     }
 
     /** Applies an authenticated upstream action on the elected root browser, on the client thread. */
     void applyPeerMessage(byte[] message) {
+        if (!WebPeerActionPolicy.valid(message, BrowserRequestPolicy::isAllowed)) {
+            return;
+        }
         try (DataInputStream input = new DataInputStream(new ByteArrayInputStream(message))) {
             int type = input.readUnsignedByte();
             int action = input.readUnsignedByte();
@@ -663,26 +752,56 @@ public final class McefBrowserSession implements BrowserSession {
                     }
                     case WebPeerSession.COMMAND_ACTIVATE_TAB -> activateTabLocal(input.readInt());
                     case WebPeerSession.COMMAND_CLOSE_TAB -> closeTabLocal(input.readInt());
+                    case WebPeerSession.COMMAND_SET_SPLIT_LAYOUT -> {
+                        int ordinal = input.readUnsignedByte();
+                        if (ordinal < WebSplitLayout.values().length) {
+                            setSplitLayoutLocal(WebSplitLayout.values()[ordinal]);
+                        }
+                    }
                     default -> {
                     }
                 }
             } else if (type == WebPeerSession.MESSAGE_INPUT) {
                 switch (action) {
                     case WebPeerSession.INPUT_FOCUS -> active().browser.setFocus(input.readBoolean());
-                    case WebPeerSession.INPUT_MOUSE_MOVE ->
-                            sendMouseMoveLocal(input.readInt(), input.readInt());
-                    case WebPeerSession.INPUT_MOUSE_PRESS ->
-                            sendMousePressLocal(input.readInt(), input.readInt(), input.readInt());
-                    case WebPeerSession.INPUT_MOUSE_RELEASE ->
-                            sendMouseReleaseLocal(input.readInt(), input.readInt(), input.readInt());
-                    case WebPeerSession.INPUT_MOUSE_WHEEL -> sendMouseWheelLocal(
-                            input.readInt(), input.readInt(), input.readDouble(), input.readInt());
+                    case WebPeerSession.INPUT_MOUSE_MOVE -> {
+                        int x = input.readInt();
+                        int y = input.readInt();
+                        if (pointerLockRequested()) pointerLockBrowser.sendMouseMove(x, y);
+                        else sendMouseMoveLocal(x, y);
+                    }
+                    case WebPeerSession.INPUT_MOUSE_PRESS -> {
+                        int x = input.readInt();
+                        int y = input.readInt();
+                        int button = input.readInt();
+                        if (pointerLockRequested()) pointerLockBrowser.sendMousePress(x, y, button);
+                        else sendMousePressLocal(x, y, button);
+                    }
+                    case WebPeerSession.INPUT_MOUSE_RELEASE -> {
+                        int x = input.readInt();
+                        int y = input.readInt();
+                        int button = input.readInt();
+                        if (pointerLockRequested()) pointerLockBrowser.sendMouseRelease(x, y, button);
+                        else sendMouseReleaseLocal(x, y, button);
+                    }
+                    case WebPeerSession.INPUT_MOUSE_WHEEL -> {
+                        int x = input.readInt();
+                        int y = input.readInt();
+                        double amount = input.readDouble();
+                        int modifiers = input.readInt();
+                        if (pointerLockRequested()) {
+                            pointerLockBrowser.sendMouseWheel(x, y, amount, modifiers);
+                        } else {
+                            sendMouseWheelLocal(x, y, amount, modifiers);
+                        }
+                    }
                     case WebPeerSession.INPUT_KEY_PRESS -> active().browser.sendKeyPress(
                             input.readInt(), input.readLong(), input.readInt());
                     case WebPeerSession.INPUT_KEY_RELEASE -> active().browser.sendKeyRelease(
                             input.readInt(), input.readLong(), input.readInt());
                     case WebPeerSession.INPUT_KEY_TYPED ->
                             active().browser.sendKeyTyped(input.readChar(), input.readInt());
+                    case WebPeerSession.INPUT_CANCEL_POINTER_LOCK -> cancelPointerLockLocal();
                     default -> {
                     }
                 }
@@ -693,7 +812,7 @@ public final class McefBrowserSession implements BrowserSession {
 
     private void destroyTab(Tab tab) {
         if (pointerLockBrowser == tab.browser) {
-            cancelPointerLock();
+            cancelPointerLockLocal();
         }
         if (!tab.status.loading() && !tab.status.failed()
                 && tab.viewportWidth > BACKGROUND_TAB_SIZE
@@ -706,7 +825,7 @@ public final class McefBrowserSession implements BrowserSession {
         BrowserRequestPolicy.unregisterPointerLockHandler(tab.browser);
         BrowserRequestPolicy.unregisterLoadStateHandler(tab.browser);
         tab.browser.setFocus(false);
-        tab.browser.close(true);
+        BrowserRequestPolicy.closeTab(tab.browser);
         ScreenRenderType.release(tab.lastTextureId);
         tab.status.close();
     }
@@ -722,12 +841,19 @@ public final class McefBrowserSession implements BrowserSession {
             if (tab == null) {
                 return;
             }
+            // First paint is only a hint to uncover the current page. It must never clear an
+            // error or finish a different navigation; onLoadEnd remains authoritative.
+            if (state.firstPaint() && (!tab.status.loading() || state.url().isBlank()
+                    || state.url().equalsIgnoreCase("about:blank") || !state.url().equals(browser.getURL()))) {
+                return;
+            }
             if (state.loading()) {
                 markLoading(tab, state.url());
             } else if (state.failed()) {
                 tab.status.error(state.url(), state.statusCode(), state.message());
             } else {
                 tab.status.ready(state.url());
+                nextVolumeApplyNanos = 0L;
             }
         });
     }
@@ -757,7 +883,7 @@ public final class McefBrowserSession implements BrowserSession {
             pointerLockY = Math.max(1, active.viewportHeight) / 2.0D;
             browser.sendMouseMove((int) Math.round(pointerLockX),
                     (int) Math.round(pointerLockY));
-            dev.minescreen.client.ClientInput.centerViewForPointerLock();
+            if (focused) dev.minescreen.client.ClientInput.centerViewForPointerLock();
         });
     }
 
@@ -786,8 +912,7 @@ public final class McefBrowserSession implements BrowserSession {
 
     private void synchronizeActiveNavigation(ScreenGroup group) {
         String url = currentUrl();
-        if (url == null || url.isBlank() || url.equalsIgnoreCase("about:blank")
-                || !BrowserRequestPolicy.isAllowedRequest(url)) {
+        if (url == null || url.isBlank() || url.equalsIgnoreCase("about:blank")) {
             return;
         }
         long now = System.nanoTime();
@@ -799,7 +924,8 @@ public final class McefBrowserSession implements BrowserSession {
         // Collapse redirect chains and rapid SPA URL churn into one compact metadata packet.
         if (!url.equals(reportedNavigationUrl)
                 && now - navigationStableSinceNanos
-                        >= java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(750L)) {
+                        >= java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(750L)
+                && BrowserRequestPolicy.isAllowedRequest(url)) {
             reportedNavigationUrl = url;
             dev.minescreen.client.network.ClientNetworkState.sendWebNavigation(group, url);
         }
@@ -811,9 +937,7 @@ public final class McefBrowserSession implements BrowserSession {
         for (int i = 0; i < tabs.size(); i++) {
             MCEFBrowser browser = tabs.get(i).browser;
             boolean active = i == activeTab;
-            browser.useBrowserControls(false);
-            browser.setCursorChangeListener(IGNORE_CURSOR);
-            browser.setWindowVisibility(visible.contains(i));
+            tabs.get(i).setVisible(!distributedFrame && visible.contains(i));
             browser.setFocus(active && focused);
         }
         if (lastMouseX >= 0 && lastMouseY >= 0) {
@@ -909,11 +1033,12 @@ public final class McefBrowserSession implements BrowserSession {
     private void applyWebVolume() {
         float effectiveVolume = distributedFrame ? 0.0F
                 : volume * Math.max(0.0F, distanceGain);
-        String value = String.format(java.util.Locale.ROOT, "%.4f", effectiveVolume);
-        String script = "(() => { const v=" + value
-                + "; window.__mineScreenVolume=v; const a=e=>{if(e instanceof HTMLMediaElement)e.volume=v;};"
-                + "document.querySelectorAll('audio,video').forEach(a);"
-                + "if(!window.__mineScreenVolumeObserver){window.__mineScreenVolumeObserver=new MutationObserver(ms=>ms.forEach(m=>m.addedNodes.forEach(n=>{if(n instanceof HTMLMediaElement)a(n);if(n.querySelectorAll)n.querySelectorAll('audio,video').forEach(a);})));window.__mineScreenVolumeObserver.observe(document.documentElement||document,{childList:true,subtree:true});}})();";
+        // Capture media events instead of observing every DOM mutation on busy live/chat pages.
+        String script = "(() => { window.__mineScreenVolume=" + effectiveVolume
+                + "; const apply=e=>{if(e instanceof HTMLMediaElement && e.volume!==window.__mineScreenVolume)"
+                + "e.volume=window.__mineScreenVolume;}; document.querySelectorAll('audio,video').forEach(apply);"
+                + "if(!window.__mineScreenVolumeHook){window.__mineScreenVolumeHook=true;"
+                + "for(const event of ['play','loadedmetadata']) document.addEventListener(event,e=>apply(e.target),true);}})();";
         for (Tab tab : tabs) {
             String url = tab.browser.getURL();
             tab.browser.executeJavaScript(script, url == null ? "about:blank" : url, 0);
@@ -991,15 +1116,61 @@ public final class McefBrowserSession implements BrowserSession {
         }
     }
 
+    /** Sample only our own OSR paints. Never copy the full page or read a GPU texture back. */
+    private static final class PanelBrowser extends MCEFBrowser {
+        private final ScreenLightColors light = new ScreenLightColors();
+        private int paintWidth, paintHeight;
+
+        PanelBrowser(String url) {
+            super(MCEF.getClient(), url, GL.getCapabilities().OpenGL33 || GL.getCapabilities().GL_ARB_texture_swizzle);
+        }
+
+        @Override
+        public void onPaint(CefBrowser browser, boolean popup, Rectangle[] dirty, ByteBuffer pixels,
+                int width, int height) {
+            boolean page = !popup && dirty.length > 0;
+            boolean resized = page && (width != paintWidth || height != paintHeight);
+            boolean restoreBlend = resized && getRenderer().isTransparent() && !GL11.glIsEnabled(GL11.GL_BLEND);
+            try {
+                super.onPaint(browser, popup, dirty, pixels, width, height);
+            } finally {
+                if (restoreBlend) RenderSystem.disableBlend();
+            }
+            if (!page || getRenderer().getTextureID() <= 0) return;
+            if (resized) {
+                paintWidth = width;
+                paintHeight = height;
+                if (getRenderer().isTransparent()) {
+                    // CEF stores RGB premultiplied by alpha. Force sampled alpha to one so the
+                    // vanilla shader shows black instead of discarding transparent panel pixels.
+                    RenderSystem.bindTexture(getRenderer().getTextureID());
+                    RenderSystem.texParameter(GL11.GL_TEXTURE_2D, GL33.GL_TEXTURE_SWIZZLE_A, GL11.GL_ONE);
+                }
+            }
+            light.sampleBrowser(width, height, pixels);
+        }
+    }
+
     private static final class Tab {
-        private final MCEFBrowser browser;
+        private final PanelBrowser browser;
+        private boolean blank = true;
         private final BrowserStatusTexture status;
         private int lastTextureId;
         private int viewportWidth;
         private int viewportHeight;
         private long loadingSinceNanos;
+        private boolean visible;
+        private boolean visibilityInitialized;
 
-        private Tab(MCEFBrowser browser, BrowserStatusTexture status) {
+        private void setVisible(boolean next) {
+            if (visibilityInitialized && visible == next) return;
+            if (!visibilityInitialized && browser.getIdentifier() <= 0) return;
+            browser.setWindowVisibility(next);
+            visibilityInitialized = true;
+            visible = next;
+        }
+
+        private Tab(PanelBrowser browser, BrowserStatusTexture status) {
             this.browser = browser;
             this.status = status;
         }

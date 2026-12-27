@@ -7,15 +7,10 @@ import java.util.Set;
 import java.util.UUID;
 
 import dev.minescreen.MineScreen;
+import dev.minescreen.ScreenBlockLight;
 import dev.minescreen.ScreenGroup;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
-import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.RedStoneWireBlock;
-import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -104,30 +99,6 @@ public final class ScreenPowerManager {
 
     private static boolean isNetworkPowered(ClientLevel current,
             ScreenLinkResolver.LinkedNetwork network) {
-        return network.cables().stream().anyMatch(cable -> hasSignalInput(current, cable));
-    }
-
-    /**
-     * Level#hasNeighborSignal is the canonical check. The state fallbacks cover client-side
-     * updates where a powered lever/button or redstone-wire power property arrives one update
-     * before the neighbour-signal graph recalculates. Lever orientation intentionally does not
-     * matter for MineScreen power input.
-     */
-    private static boolean hasSignalInput(ClientLevel current, BlockPos cable) {
-        if (current.hasNeighborSignal(cable)) {
-            return true;
-        }
-        for (Direction direction : Direction.values()) {
-            BlockState neighbor = current.getBlockState(cable.relative(direction));
-            if (neighbor.is(Blocks.REDSTONE_WIRE)
-                    && neighbor.getValue(RedStoneWireBlock.POWER) > 0) {
-                return true;
-            }
-            if (neighbor.hasProperty(BlockStateProperties.POWERED)
-                    && neighbor.getValue(BlockStateProperties.POWERED)) {
-                return true;
-            }
-        }
-        return false;
+        return network.cables().stream().anyMatch(cable -> ScreenBlockLight.hasSignalInput(current, cable));
     }
 }

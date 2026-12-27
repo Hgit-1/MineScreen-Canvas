@@ -2,7 +2,10 @@ package dev.minescreen.client.content;
 
 import dev.minescreen.network.ScreenAccess;
 
-/** Client-local content selection. Local file paths and URLs are never sent to a server. */
+/**
+ * Client content selection. Filesystem paths and credentials remain local; multiplayer may share
+ * the active WEB/VNC endpoint or a VIDEO media id.
+ */
 public final class ClientScreenProfile {
     public ScreenContentType contentType = ScreenContentType.IDLE;
     /** Compatibility/current-mode source used by rendering and multiplayer state. */

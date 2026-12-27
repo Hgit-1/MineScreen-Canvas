@@ -15,10 +15,13 @@ import dev.minescreen.TextDisplayAnimation;
 import dev.minescreen.TextDisplayBlock;
 import dev.minescreen.TextDisplayBlockEntity;
 import dev.minescreen.TextDisplayGroup;
+import dev.minescreen.client.traffic.JrLcdStyle;
+import dev.minescreen.client.traffic.LcdStyle;
 import dev.minescreen.client.traffic.TrafficTemplateRepository;
 import dev.minescreen.StationDisplayMode;
 import dev.minescreen.TrafficDisplayRole;
 import dev.minescreen.client.traffic.CreateTrainScheduleService;
+import dev.minescreen.client.compat.ClientCarriageTrainState;
 import dev.minescreen.client.compat.MovingStructureCompat;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.Font;
@@ -106,6 +109,10 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                 && !trafficTemplate.id().equals(TrafficTemplateRepository.Template.BUILTIN.id())) {
             background = trafficTemplate.backgroundColor();
             foreground = trafficTemplate.textColor();
+            if (trafficTemplate.layout().equals("builtin_jr_east")
+                    && display.stationMode(backSide) != StationDisplayMode.STATION_MAP) {
+                background = display.trafficRole() == TrafficDisplayRole.PLATFORM ? JrPlatformBoard.BLACK : 0xFF111820;
+            }
             if (trafficTemplate.id().equals("melbourne_metro")
                     && (display.trafficRole() == TrafficDisplayRole.ONBOARD
                             || !(level instanceof net.minecraft.client.multiplayer.ClientLevel))) {
@@ -132,21 +139,25 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                     trafficTemplate.texture(), backSide);
         }
 
-        float configuredSize = display.fontSize(backSide) / 100.0F;
+        boolean fixedLcd = JrLcdRenderer.supports(trafficTemplate)
+                && (display.stationMode(backSide) == StationDisplayMode.MANUAL
+                    || trafficTemplate.layout().equals("builtin_jr_east")
+                        && display.stationMode(backSide) != StationDisplayMode.STATION_MAP);
+        float configuredSize = fixedLcd ? 1.0F : display.fontSize(backSide) / 100.0F;
         float sizeFactor = display.isTraffic() ? configuredSize
                 : configuredSize * SIGN_TEXT_SCALE_AT_100;
         int canvasWidth = TEXT_WIDTH_PER_TILE * group.columns();
         int canvasHeight = TEXT_HEIGHT_PER_TILE * group.rows();
-        double innerLeft = 0.08D;
+        double innerLeft = fixedLcd ? 0.06D : 0.08D;
         double innerBottom = 0.10D;
-        double innerWidth = Math.max(0.01D, group.columns() - 0.16D);
+        double innerWidth = Math.max(0.01D, group.columns() - 2 * innerLeft);
         double innerHeight = Math.max(0.01D, group.rows() - 0.24D);
         // Insets belong to the outside of the joined group, not to every physical tile. Fit and
         // center one logical canvas so a 3x2 board no longer leaves a large blank strip at its
         // right and bottom edges.
         double basePixelScale = Math.min(innerWidth / canvasWidth, innerHeight / canvasHeight);
-        double contentWidth = canvasWidth * basePixelScale;
-        double contentHeight = canvasHeight * basePixelScale;
+        double contentWidth = fixedLcd ? innerWidth : canvasWidth * basePixelScale;
+        double contentHeight = fixedLcd ? innerHeight : canvasHeight * basePixelScale;
         double leftOffset = innerLeft + (innerWidth - contentWidth) * 0.5D;
         double bottomOffset = innerBottom + (innerHeight - contentHeight) * 0.5D;
         // Keep all logical text/scene geometry clearly in front of the physical panel, optional
@@ -158,6 +169,11 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                 (float) basePixelScale * sizeFactor);
         poseStack.pushPose();
         poseStack.mulPose(basis);
+        if (fixedLcd) {
+            // Fit the complete diagram, including its header, to the physical panel in both axes.
+            poseStack.scale((float) (contentWidth / (canvasWidth * basePixelScale)),
+                    (float) (contentHeight / (canvasHeight * basePixelScale)), 1);
+        }
         if (display.isTraffic()) {
             renderTraffic(display, backSide, foreground, sizeFactor, canvasWidth, canvasHeight,
                     trafficTemplate, poseStack, buffers);
@@ -290,9 +306,19 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                         TrafficTemplateRepository.resolvedCreateStationName(
                                 display.templateId(backSide),
                                 display.stationTurnaroundName(backSide)));
+        JrLcdStyle jr = JrLcdStyle.find(selectedTemplate);
+        boolean onboard = movingTrain != null || display.trafficRole() == TrafficDisplayRole.ONBOARD;
+        if (jr != null && (onboard || stationMode != StationDisplayMode.STATION_MAP)) {
+            var page = jrPage(jr, display, backSide, movingTrain, stationMode);
+            renderScriptScene(display, backSide, page, movingWidth, movingHeight, movingTrain,
+                    poseStack, buffers);
+            return;
+        }
+        if (template != null && TrafficTemplateRepository.Template.MELBOURNE_TEMPLATES.contains(template)) {
+            selectedTemplate = template.forRole(onboard).id();
+        }
         if (movingTrain != null) {
-            if (selectedTemplate.equals("melbourne_metro")
-                    || selectedTemplate.startsWith("melbourne_cabin")) {
+            if (selectedTemplate.startsWith("melbourne_cabin")) {
                 renderMelbourneCabin(display, backSide, movingTrain, selectedTemplate,
                         movingWidth, movingHeight, poseStack, buffers);
             } else if (template != null && template.layout().equals("script_scene_v1")
@@ -305,9 +331,7 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
             }
             return;
         }
-        if (selectedTemplate.startsWith("melbourne_cabin")
-                || (display.trafficRole() == TrafficDisplayRole.ONBOARD
-                        && selectedTemplate.equals("melbourne_metro"))) {
+        if (onboard && selectedTemplate.startsWith("melbourne_cabin")) {
             renderMelbourneCabinStationaryPreview(display, backSide, selectedTemplate,
                     movingWidth, movingHeight, poseStack, buffers);
             return;
@@ -352,6 +376,15 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                 && !template.scene().isEmpty()) {
             renderScriptScene(display, backSide, template, logicalWidth, logicalHeight, poseStack,
                     buffers);
+            return;
+        }
+        LcdStyle style = LcdStyle.find(template.id());
+        if (style != null) {
+            LcdBoard.world(font, poseStack, buffers, logicalWidth, logicalHeight, style,
+                    color, sizeFactor, new LcdBoard.Data(display.trafficLine(backSide),
+                            display.trafficDestination(backSide), display.trafficCurrentStop(backSide),
+                            display.trafficNextStop(backSide), display.trafficEta(backSide),
+                            display.trafficStatus(backSide), "").withSuffixHidden(currentHideStationSuffix));
             return;
         }
         String headline = display.trafficLine(backSide) + "  "
@@ -515,17 +548,6 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
         String top = String.join("  ·  ", java.util.stream.Stream
                 .of(trainName, carriage, consist, destinationText)
                 .filter(value -> value != null && !value.isBlank()).toList());
-        int serviceColor = serviceColor(service, color);
-        drawFitted(service, 6, 6, Math.max(1, width / 4.0F), serviceColor, 1.0F,
-                poseStack, buffers);
-        int serviceWidth = service.isBlank() ? 0 : Math.min(width / 4, font.width(service) + 8);
-        drawFitted(top, 8 + serviceWidth, 6,
-                Math.max(1, width - serviceWidth - 14), color, 0.95F, poseStack, buffers);
-
-        VertexConsumer geometry = buffers.getBuffer(RenderType.textBackground());
-        Matrix4f pose = poseStack.last().pose();
-        line2d(geometry, pose, 6, 22, width - 6, 22, 1.0D, 0xFF4B5968);
-
         String lead = switch (train.phase()) {
             case ARRIVED -> Component.translatable(
                     "screen.minescreen.carriage_info.now_at").getString();
@@ -538,10 +560,31 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
             case NO_ROUTE -> Component.translatable(
                     "screen.minescreen.carriage_info.no_route").getString();
         };
+        LcdStyle style = LcdStyle.find(templateId);
+        if (style != null && (style != LcdStyle.TRANSIT || height < 72)) {
+            LcdBoard.world(font, poseStack, buffers, width, height, style, color, 1,
+                    new LcdBoard.Data(trainName, destination, LcdBoard.join(carriage, consist),
+                            nextStation, movingEta(train), String.join(" · ", train.upcomingStops().stream()
+                                    .map(TextDisplayRenderer::applyStationSuffixRule).toList()), lead));
+            return;
+        }
+        int serviceColor = serviceColor(service, color);
+        drawFitted(service, 6, 6, Math.max(1, width / 4.0F), serviceColor, 1.0F,
+                poseStack, buffers);
+        int serviceWidth = service.isBlank() ? 0 : Math.min(width / 4, font.width(service) + 8);
+        drawFitted(top, 8 + serviceWidth, 6,
+                Math.max(1, width - serviceWidth - 14), color, 0.95F, poseStack, buffers);
+
+        VertexConsumer geometry = buffers.getBuffer(RenderType.textBackground());
+        Matrix4f pose = poseStack.last().pose();
+        line2d(geometry, pose, 6, 22, width - 6, 22, 1.0D, 0xFF4B5968);
+
         drawFitted(lead, 7, 29, Math.max(1, width * 0.22F), 0xFFAFC0D1, 0.82F,
                 poseStack, buffers);
-        drawFitted(nextStation, Math.max(54, width * 0.23F), 26,
-                Math.max(1, width * 0.55F), color, 1.55F, poseStack, buffers);
+        float stationStart = 9 + width * 0.22F;
+        float timeWidth = Math.min(width * 0.32F, Math.max(44, width * 0.20F));
+        drawFitted(nextStation, stationStart, 26,
+                width - stationStart - timeWidth - 10, color, 1.55F, poseStack, buffers);
 
         String eta = movingEta(train);
         String arrival = train.phase() == MovingStructureCompat.ArrivalPhase.ARRIVED
@@ -550,7 +593,7 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
         int etaColor = train.phase() == MovingStructureCompat.ArrivalPhase.ARRIVED
                 && train.dwellKnown() && train.dwellTicks() <= 10L * 20L
                         ? 0xFFFF5C5C : 0xFFFFD166;
-        drawFittedRight(arrival, width - 7, 28, Math.max(44, width * 0.20F), etaColor,
+        drawFittedRight(arrival, width - 7, 28, timeWidth, etaColor,
                 1.05F, poseStack, buffers);
         if (train.phase() != MovingStructureCompat.ArrivalPhase.ARRIVED && train.etaKnown()) {
             String clock = expectedArrivalTime(display.getLevel(), train);
@@ -573,6 +616,85 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                         String.join(" · ", stops)).getString();
         drawFitted(footer, 7, Math.max(53, height - 20), width - 14,
                 0xFFC7D3E2, 0.72F, poseStack, buffers);
+    }
+
+    private static TrafficTemplateRepository.Template jrPage(JrLcdStyle style,
+            TextDisplayBlockEntity display, boolean back, MovingStructureCompat.CarriageTrainStatus train,
+            StationDisplayMode mode) {
+        var sign = JrPlatformBoard.Sign.decode(display.trafficLine(back));
+        String line = sign.line();
+        String destination = display.trafficDestination(back);
+        String current = display.trafficCurrentStop(back);
+        String next = display.trafficNextStop(back);
+        String eta = display.trafficEta(back);
+        var info = JrTransfers.decode(display.trafficStatus(back));
+        long ticks = display.getLevel().getGameTime();
+        if (train == null && display.trafficRole() == TrafficDisplayRole.PLATFORM) {
+            if (mode == StationDisplayMode.STATION_NEXT) {
+                var snapshot = CreateTrainScheduleService.snapshotForDisplay(display.getLevel(),
+                        display.getBlockPos(), style.id, display.stationBindingName(back), current,
+                        display.stationTrainType(back), display.stationTurnaroundName(back), 2).snapshot();
+                String name = snapshot.stationName().isBlank() ? display.stationBindingName(back) : snapshot.stationName();
+                return jrStation(style, sign.at(name), name, snapshot.departures(), info, ticks);
+            }
+            var manual = new LcdBoard.Data(line, destination, current, next, eta, info.notice(), "", info.routes());
+            return JrPlatformBoard.manual(style, JrPlatformBoard.formatStations(manual,
+                    TextDisplayRenderer::conciseStation), sign.at(current), ticks);
+        }
+        if (train == null) {
+            var manual = new LcdBoard.Data(line, conciseStation(destination), conciseStation(current),
+                    conciseStation(next), eta, info.notice(), "", info.routes());
+            return JrLcdPages.resolve(style, manual, List.of(), 0, 0, false, ticks);
+        }
+        var profile = ClientTrainProfileState.profile(train.trainId());
+        String directional = profile.lineNameForDestination(train.terminalStation());
+        if (!directional.isBlank()) line = directional;
+        else if (!train.trainName().isBlank()) line = train.trainName();
+        destination = internalLoopMarker(train.terminalStation()) ? "" : train.terminalStation();
+        var data = new LcdBoard.Data(line, conciseStation(destination), "", conciseStation(train.stationName()),
+                movingEta(train), info.notice(), "", info.routes());
+        return JrLcdPages.live(style, data, train.upcomingStops().stream().filter(stop -> !isSkippedStopEntry(stop))
+                .map(TextDisplayRenderer::conciseStation).toList(), train, ticks);
+    }
+
+    private static TrafficTemplateRepository.Template jrStation(JrLcdStyle style, JrPlatformBoard.Sign sign,
+            String rawStation, List<CreateTrainScheduleService.Departure> departures, JrTransfers info, long ticks) {
+        String station = conciseStation(rawStation);
+        var services = new ArrayList<JrPlatformBoard.Service>();
+        var positions = new ArrayList<JrPlatformBoard.Position>();
+        List<String> inbound = List.of();
+        String direction = "";
+        boolean approaching = false;
+        for (var dep : departures) {
+            if (services.size() == 2) break;
+            String destination = internalLoopMarker(dep.destination()) ? "" : conciseStation(dep.destination());
+            String name = ClientTrainProfileState.profile(dep.trainId()).lineNameForDestination(dep.destination());
+            if (name.isBlank()) name = dep.trainName();
+            String eta = JrPlatformBoard.eta(dep);
+            if (services.isEmpty()) {
+                sign = new JrPlatformBoard.Sign(name, sign.number(), sign.right());
+                var stops = dep.upcomingStops().stream().filter(stop -> !isSkippedStopEntry(stop))
+                        .map(TextDisplayRenderer::conciseStation).filter(stop -> !stop.isBlank())
+                        .dropWhile(station::equalsIgnoreCase).limit(2).toList();
+                direction = stops.isEmpty() ? destination : String.join("・", stops) + "方面";
+                approaching = !dep.waitingForSignal() && !dep.dwelling() && dep.etaTicks() <= 20 * 20;
+            }
+            services.add(new JrPlatformBoard.Service(dep.trainType().isBlank() ? name : dep.trainType(),
+                    destination.isBlank() ? direction : destination, eta, dep.carriageCount()));
+            if (style == JrLcdStyle.AUTO || style == JrLcdStyle.NEXT) {
+                // Countdown reaching zero is not confirmation of a stop. Only a fresh train
+                // snapshot can place the train at a station or on a particular inbound leg.
+                var train = ClientCarriageTrainState.getOrRequest(dep.trainId(), "", null);
+                if (train == null || train.phase() == MovingStructureCompat.ArrivalPhase.NO_ROUTE) continue;
+                var route = JrPlatformBoard.inbound(train.stationName(), train.upcomingStops(), rawStation);
+                if (route == null) continue;
+                if (route.size() > inbound.size()) inbound = route.stream().map(TextDisplayRenderer::conciseStation).toList();
+                positions.add(new JrPlatformBoard.Position(conciseStation(train.stationName()),
+                        train.phase() == MovingStructureCompat.ArrivalPhase.ARRIVED));
+            }
+        }
+        return JrPlatformBoard.resolve(new JrPlatformBoard.Board(style, sign, direction, station, services,
+                inbound, positions, info.notice(), String.join("・", info.at(station)), approaching), ticks);
     }
 
     private void renderMelbourneCabin(TextDisplayBlockEntity display, boolean backSide,
@@ -666,15 +788,7 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
     private void renderMelbourneCabinStationaryPreview(TextDisplayBlockEntity display,
             boolean backSide, String selectedTemplate, int width, int height,
             PoseStack poseStack, MultiBufferSource buffers) {
-        String templateId = display.templateId(backSide);
-        CreateTrainScheduleService.ResolvedSnapshot resolved =
-                CreateTrainScheduleService.snapshotForDisplay(display.getLevel(),
-                        display.getBlockPos(), templateId,
-                        display.stationBindingName(backSide), display.trafficCurrentStop(backSide),
-                        display.stationTrainType(backSide),
-                        TrafficTemplateRepository.resolvedCreateStationName(
-                                templateId, display.stationTurnaroundName(backSide)), 1);
-        CreateTrainScheduleService.Snapshot snapshot = resolved.snapshot();
+        // An unassembled carriage has no owning train. Never substitute a nearby platform's service.
         String nextStation = display.trafficNextStop(backSide);
         String destination = display.trafficDestination(backSide);
         List<String> stops = new ArrayList<>();
@@ -682,39 +796,10 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
         long etaTicks = -1L;
         String serviceType = "";
         String trainName = "";
-        if (!snapshot.departures().isEmpty()) {
-            CreateTrainScheduleService.Departure dep = snapshot.departures().getFirst();
-            serviceType = dep.trainType();
-            trainName = dep.trainName();
-            for (String stop : dep.upcomingStops()) {
-                boolean skipped = isSkippedStopEntry(stop);
-                String mapped = conciseStation(
-                        TrafficTemplateRepository.mappedStationName(templateId,
-                                stripSkippedPrefix(stop)));
-                if (!mapped.isBlank()) stops.add(skipped ? "~" + mapped : mapped);
-            }
-            if (!stops.isEmpty()) nextStation = stripSkippedPrefix(stops.getFirst());
-            if (!dep.destination().isBlank()) {
-                destination = conciseStation(TrafficTemplateRepository.mappedStationName(
-                        templateId, dep.destination()));
-            }
-            etaTicks = dep.etaTicks();
-            if (dep.dwelling()) {
-                phase = MovingStructureCompat.ArrivalPhase.ARRIVED;
-            } else if (dep.etaKnown() && dep.etaSeconds() <= 5) {
-                phase = MovingStructureCompat.ArrivalPhase.APPROACHING;
-            }
-        }
-        if (stops.isEmpty()) {
-            String cur = display.trafficCurrentStop(backSide);
-            if (cur != null && !cur.isBlank()) stops.add(conciseStation(cur));
-            if (nextStation != null && !nextStation.isBlank()
-                    && (stops.isEmpty() || !stops.getLast().equalsIgnoreCase(nextStation))) {
-                stops.add(conciseStation(nextStation));
-            }
-            if (destination != null && !destination.isBlank()
-                    && (stops.isEmpty() || !stops.getLast().equalsIgnoreCase(destination))) {
-                stops.add(conciseStation(destination));
+        for (String raw : List.of(display.trafficCurrentStop(backSide), nextStation, destination)) {
+            String stop = conciseStation(raw);
+            if (!stop.isBlank() && (stops.isEmpty() || !stops.getLast().equalsIgnoreCase(stop))) {
+                stops.add(stop);
             }
         }
         int accent = melbournePlatformColor(display, backSide, 0, 0xFF279FD5);
@@ -1039,8 +1124,10 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
         CreateTrainScheduleService.Snapshot snapshot = resolved.snapshot();
         String stationName = snapshot.stationName().isBlank() ? display.trafficDestination(backSide)
                 : snapshot.stationName();
-        float headerHeight = Math.min(logicalHeight * 0.5F,
-                Math.max(font.lineHeight + 5.0F, requestedHeaderHeight));
+        var palette = TrafficTemplateRepository.resolve(display.templateId(backSide));
+        boolean light = LcdStyle.find(palette.id()) == LcdStyle.LINE;
+        var table = DepartureLayout.fit(logicalWidth, logicalHeight, font.lineHeight, requestedHeaderHeight);
+        int headerHeight = table.header();
         VertexConsumer stationGeometry = buffers.getBuffer(RenderType.textBackground());
         Matrix4f stationPose = poseStack.last().pose();
         // A dedicated station-name masthead prevents the stop name from visually merging with
@@ -1050,7 +1137,7 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
         // hatching that changed with camera angle.
         quad2d(stationGeometry, stationPose, 3, 0, logicalWidth, headerHeight - 1,
                 0xFF13212E);
-        quad2d(stationGeometry, stationPose, 0, 0, 3, headerHeight - 1, 0xFF4AA8FF);
+        quad2d(stationGeometry, stationPose, 0, 0, 3, headerHeight - 1, palette.accentColor());
         quad2d(stationGeometry, stationPose, 0, headerHeight - 1, logicalWidth, headerHeight,
                 0xFF647182);
         String now = worldClock(display.getLevel(), 0L);
@@ -1069,39 +1156,34 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
         float stationScale = showStationLabel ? 1.15F : 1.0F;
         float stationY = Math.max(showStationLabel ? font.lineHeight * 0.70F + 6.0F : 3.0F,
                 headerHeight - font.lineHeight * stationScale - 5.0F);
-        drawFitted(stationName, 7, stationY,
-                Math.max(1, logicalWidth - nowWidth - 14), color, 1.15F, poseStack, buffers);
+        drawFitted(applyStationSuffixRule(stationName), 7, stationY,
+                Math.max(1, logicalWidth - nowWidth - 14), 0xFFF4F7FB, stationScale, poseStack, buffers);
         draw(Component.literal(nowLabel).getVisualOrderText(),
                 logicalWidth - nowWidth - 5,
                 5.0F, 0xFFDCE7F3,
                 poseStack, buffers);
-        int minRowHeight = font.lineHeight * 2 + 3;
-        int remainingHeight = Math.max(minRowHeight,
-                Math.round(logicalHeight - headerHeight - 3.0F));
-        int maxVisibleRows = Math.min(4, Math.max(1, remainingHeight / minRowHeight));
         List<CreateTrainScheduleService.Departure> visibleDepartures =
                 snapshot.departures().stream()
                         .filter(departure -> departure.dwelling()
                                 || departure.etaKnown()
                                 && departure.etaTicks() <= 90L * 20L)
-                        .limit(maxVisibleRows).toList();
-        int rowHeight = Math.max(minRowHeight,
-                remainingHeight / Math.max(1, visibleDepartures.size()));
-        int rowY = Math.round(headerHeight + 3.0F);
+                        .limit(table.capacity()).toList();
+        int rowHeight = table.available() / Math.max(1, visibleDepartures.size());
+        int rowY = table.firstRow();
         int maxBottomY = logicalHeight - 1;
         if (snapshot.departures().isEmpty()) {
             float bodyScale = logicalHeight < 110 ? 0.85F : 1.0F;
             float nextY = rowY + Math.round(font.lineHeight * 1.05F) + 3.0F;
             if (snapshot.stationName().isBlank()) {
-                drawScaled(Component.translatable("screen.minescreen.station.not_found")
-                        .getVisualOrderText(), 6, rowY, color, 1.05F, poseStack, buffers);
+                drawFitted(Component.translatable("screen.minescreen.station.not_found").getString(),
+                        6, rowY, logicalWidth - 12, color, 1.05F, poseStack, buffers);
                 drawWrappedWorld(Component.translatable("screen.minescreen.station.bind_help"),
                         6, nextY, logicalWidth - 12, 4, maxBottomY, bodyScale, color,
                         poseStack, buffers);
                 return;
             }
-            drawScaled(Component.translatable("screen.minescreen.station.connected")
-                    .getVisualOrderText(), 6, rowY, color, 1.05F, poseStack, buffers);
+            drawFitted(Component.translatable("screen.minescreen.station.connected").getString(),
+                    6, rowY, logicalWidth - 12, color, 1.05F, poseStack, buffers);
             String trainType = display.stationTrainType(backSide);
             Component reason = switch (snapshot.departureState(trainType)) {
                 case NO_TRAINS -> Component.translatable("screen.minescreen.station.no_trains");
@@ -1116,13 +1198,13 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                     maxBottomY, bodyScale, color, poseStack, buffers);
             drawWrappedWorld(Component.translatable("screen.minescreen.station.schedule_help"),
                     6, nextY + 2.0F, logicalWidth - 12, 3, maxBottomY, bodyScale,
-                    0xFFB5C2D0, poseStack, buffers);
+                    light ? color : 0xFFB5C2D0, poseStack, buffers);
             return;
         }
         if (visibleDepartures.isEmpty()) {
             drawWrappedWorld(Component.translatable(
                     "screen.minescreen.station.no_arrivals_in_window"),
-                    6, rowY, logicalWidth - 12, 3, maxBottomY, 1.0F, 0xFF9FB0C2,
+                    6, rowY, logicalWidth - 12, 3, maxBottomY, 1.0F, light ? color : 0xFF9FB0C2,
                     poseStack, buffers);
             return;
         }
@@ -1150,8 +1232,8 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                             departure.carriageCount()).getString() : "";
             if (!consist.isBlank()) identifier = identifier.isBlank()
                     ? consist : identifier + " · " + consist;
-            int arrivalReserve = Math.max(50, Math.min(88, logicalWidth / 3));
-            drawFitted(badge, 6, y, Math.max(1, logicalWidth / 3), badgeColor, 1.0F,
+            int arrivalReserve = table.timeWidth();
+            drawFitted(badge, 6, y, Math.max(1, logicalWidth / 3), light ? color : badgeColor, 1.0F,
                     poseStack, buffers);
             int badgeWidth = Math.min(logicalWidth / 3, font.width(badge));
             if (!type.isBlank() && !identifier.isBlank()) {
@@ -1167,10 +1249,10 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
             if (rowHeight >= font.lineHeight * 3 + 2
                     && font.width(route) * 0.86F > routeMaxWidth) {
                 drawWrappedWorld(Component.literal(route), 6, y + font.lineHeight + 1,
-                        routeMaxWidth, 2, rowBottomY, 0.80F, 0xFFC9D5E3, poseStack, buffers);
+                        routeMaxWidth, 2, rowBottomY, 0.80F, light ? color : 0xFFC9D5E3, poseStack, buffers);
             } else {
                 drawFitted(route, 6, y + font.lineHeight + 1,
-                        routeMaxWidth, 0xFFC9D5E3, 0.86F,
+                        routeMaxWidth, light ? color : 0xFFC9D5E3, 0.86F,
                         poseStack, buffers);
             }
             String timing = departure.dwelling()
@@ -1185,16 +1267,14 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                     ? departure.dwellKnown() && departure.dwellTicks() <= 10L * 20L
                             ? 0xFFFF5C5C : 0xFFFFD43B
                     : departure.etaKnown() ? 0xFFFFD166 : 0xFF8290A0;
-            int arrivalWidth = font.width(timing);
-            draw(Component.literal(timing).getVisualOrderText(),
-                    logicalWidth - arrivalWidth - 6, y + font.lineHeight + 1,
-                    timingColor, poseStack, buffers);
+            drawFittedRight(timing, logicalWidth - 6, y + font.lineHeight + 1,
+                    arrivalReserve, light ? palette.accentColor() : timingColor, 1F, poseStack, buffers);
             if (!departure.dwelling() && departure.etaKnown()) {
                 String arrivalTime = Component.translatable(
                         "screen.minescreen.station.arrival_world_time",
                         worldClock(display.getLevel(), departure.etaTicks())).getString();
                 drawFittedRight(arrivalTime, logicalWidth - 6, y,
-                        arrivalReserve - 3, 0xFFB5C2D0, 0.72F, poseStack, buffers);
+                        arrivalReserve - 3, light ? color : 0xFFB5C2D0, 0.72F, poseStack, buffers);
             }
         }
     }
@@ -2408,13 +2488,7 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
     }
 
     private static String applyStationSuffixRule(String value) {
-        if (!currentHideStationSuffix || value == null) return value == null ? "" : value;
-        int idx = value.lastIndexOf('_');
-        if (idx > 0) {
-            String prefix = value.substring(0, idx).trim();
-            if (!prefix.isEmpty()) return prefix;
-        }
-        return value;
+        return LcdBoard.stationName(value, currentHideStationSuffix);
     }
 
     private static String conciseStation(String value) {
@@ -2487,6 +2561,15 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
         if (mapTemplate != null && !mapTemplate.scene().isEmpty()) {
             renderScriptScene(display, backSide, mapTemplate, logicalWidth, logicalHeight,
                     poseStack, buffers);
+            return;
+        }
+        LcdStyle style = LcdStyle.find(display.templateId(backSide));
+        if (style != null) {
+            LcdBoard.world(font, poseStack, buffers, logicalWidth, logicalHeight, LcdStyle.LINE,
+                    color, 1, new LcdBoard.Data(display.trafficLine(backSide),
+                            display.trafficDestination(backSide), display.trafficCurrentStop(backSide),
+                            display.trafficNextStop(backSide), display.trafficEta(backSide),
+                            display.trafficStatus(backSide), "").withSuffixHidden(currentHideStationSuffix));
             return;
         }
         VertexConsumer geometry = buffers.getBuffer(RenderType.textBackground());
@@ -2604,6 +2687,14 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
             TrafficTemplateRepository.Template template, int logicalWidth, int logicalHeight,
             MovingStructureCompat.CarriageTrainStatus train,
             PoseStack poseStack, MultiBufferSource buffers) {
+        boolean lcd = JrLcdRenderer.supports(template);
+        if (lcd) {
+            if (JrLcdRenderer.draw(template, text -> expand(text, display, backSide, template, train),
+                    logicalWidth, logicalHeight, poseStack, buffers)) return;
+            poseStack.pushPose();
+            logicalHeight = JrLcdRenderer.scaleFallback(template, logicalWidth, logicalHeight, poseStack);
+            logicalWidth = 320;
+        }
         int order = 0;
         for (TrafficTemplateRepository.SceneElement element : template.scene()) {
             // A generated scene is painter-ordered: a full-canvas background is commonly
@@ -2613,7 +2704,7 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
             // game. Move each declaration a small deterministic distance toward the viewer while
             // retaining normal world depth testing against blocks in front of the display.
             poseStack.pushPose();
-            poseStack.translate(0.0D, 0.0D, sceneLayer(order++));
+            poseStack.translate(0, 0, TrafficTemplateRepository.SceneElement.depth(order++, template.scene().size()));
             Matrix4f pose = poseStack.last().pose();
             double x = element.x() * logicalWidth;
             double y = element.y() * logicalHeight;
@@ -2630,7 +2721,9 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                         element.x2() * logicalWidth, element.y2() * logicalHeight,
                         Math.max(0.75D, element.size()), element.color());
                 case "text" -> {
-                    String value = expand(element.text(), display, backSide, template, train);
+                    String value = template.layout().equals("builtin_jr_east")
+                            || template.layout().equals(JrPlatformBoard.LAYOUT) ? element.text()
+                            : expand(element.text(), display, backSide, template, train);
                     double available = element.maxWidth() > 0.0D ? element.maxWidth()
                             : element.align().equals("right") ? element.x()
                             : element.align().equals("center")
@@ -2656,7 +2749,7 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                     if (element.align().equals("center")) localX = -font.width(line) * 0.5F;
                     else if (element.align().equals("right")) localX = -font.width(line);
                     poseStack.pushPose();
-                    poseStack.translate(x, y, 0.006D);
+                    poseStack.translate(x, y, 0.001D);
                     if (element.rotation() != 0.0F) {
                         poseStack.mulPose(Axis.ZP.rotationDegrees(element.rotation()));
                     }
@@ -2676,11 +2769,7 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
             }
             poseStack.popPose();
         }
-    }
-
-    /** Pixel-space depth used only inside the already transformed logical display canvas. */
-    private static float sceneLayer(int order) {
-        return Math.min(1.0F, 0.01F + Math.max(0, order) * 0.015F);
+        if (lcd) poseStack.popPose();
     }
 
     private static String expand(String text, TextDisplayBlockEntity display, boolean backSide,
@@ -2697,6 +2786,10 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
         String next = display.trafficNextStop(backSide);
         String eta = display.trafficEta(backSide);
         String status = display.trafficStatus(backSide);
+        if (JrLcdStyle.find(display.templateId(backSide)) != null) {
+            line = JrPlatformBoard.Sign.decode(line).line();
+            status = JrTransfers.decode(status).notice();
+        }
         String trainName = "";
         String serviceType = "";
         String carriageNumber = "";
@@ -2990,10 +3083,14 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
             float preferredScale, PoseStack poseStack, MultiBufferSource buffers) {
         String safe = value == null ? "" : value;
         if (safe.isBlank() || maximumWidth <= 0.0F) return;
-        FormattedCharSequence sequence = Component.literal(safe).getVisualOrderText();
-        float scale = Math.min(preferredScale,
-                maximumWidth / Math.max(1.0F, font.width(sequence)));
-        drawScaled(sequence, x, y, color, Math.max(0.45F, scale), poseStack, buffers);
+        float scale = Math.min(preferredScale, Math.max(0.6F,
+                maximumWidth / Math.max(1.0F, font.width(safe))));
+        int limit = (int) (maximumWidth / scale);
+        if (font.width(safe) > limit) {
+            if (limit < font.width("…")) return;
+            safe = font.plainSubstrByWidth(safe, limit - font.width("…")) + "…";
+        }
+        drawScaled(Component.literal(safe).getVisualOrderText(), x, y, color, scale, poseStack, buffers);
     }
 
     private void drawFittedRight(String value, float right, float y, float maximumWidth, int color,

@@ -1,6 +1,8 @@
 package dev.minescreen.client.web;
 
+import com.cinemamod.mcef.MCEFBrowser;
 import com.cinemamod.mcef.MCEFClient;
+import net.minecraft.client.Minecraft;
 import org.cef.browser.CefMessageRouter;
 import org.cef.browser.CefBrowser;
 import org.cef.browser.CefFrame;
@@ -21,6 +23,7 @@ import org.cef.network.CefResponse;
 public final class BrowserRequestPolicy {
     private static final String NEW_TAB_QUERY = "minescreen:newtab\n";
     private static final String POINTER_LOCK_QUERY = "minescreen:pointerlock\n";
+    private static final String FIRST_PAINT_QUERY = "minescreen:firstpaint";
     private static final String EXIT_POINTER_LOCK_SCRIPT = """
             (() => {
               try {
@@ -33,6 +36,17 @@ public final class BrowserRequestPolicy {
             (() => {
               if (window.__mineScreenTabHook) return;
               Object.defineProperty(window, '__mineScreenTabHook', {value: true});
+              // An unrelated slow image or iframe must not hide an already usable page.
+              if (window === window.top && location.href !== 'about:blank') {
+                try {
+                  const paint = new PerformanceObserver(entries => {
+                    if (!entries.getEntriesByName('first-contentful-paint').length) return;
+                    paint.disconnect();
+                    window.cefQuery({request: 'minescreen:firstpaint'});
+                  });
+                  paint.observe({type: 'paint', buffered: true});
+                } catch (_) {}
+              }
               const send = value => {
                 if (value == null || value === '' || value === 'about:blank') return;
                 try {
@@ -178,6 +192,8 @@ public final class BrowserRequestPolicy {
             """;
     private static boolean installed;
     private static CefMessageRouter messageRouter;
+    private static final java.util.Set<CefBrowser> CLOSE_ON_CREATION = java.util.Collections.synchronizedSet(
+            java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>()));
     private static final java.util.Map<CefBrowser, java.util.function.Consumer<String>> NEW_TAB_HANDLERS =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
     private static final java.util.Map<CefBrowser, java.util.function.Consumer<Boolean>>
@@ -198,6 +214,13 @@ public final class BrowserRequestPolicy {
             @Override
             public boolean onQuery(CefBrowser browser, CefFrame frame, long queryId,
                     String request, boolean persistent, CefQueryCallback callback) {
+                if (FIRST_PAINT_QUERY.equals(request)) {
+                    if (frame != null && frame.isMain() && !isChromiumErrorUrl(frame.getURL())) {
+                        publishLoadState(browser, BrowserLoadState.painted(frame.getURL()));
+                    }
+                    callback.success("received");
+                    return true;
+                }
                 if (request != null && request.startsWith(POINTER_LOCK_QUERY)) {
                     java.util.function.Consumer<Boolean> handler = POINTER_LOCK_HANDLERS.get(browser);
                     if (handler == null) {
@@ -227,6 +250,8 @@ public final class BrowserRequestPolicy {
             @Override
             public void onLoadStart(CefBrowser browser, CefFrame frame,
                     CefRequest.TransitionType transitionType) {
+                // Some MCEF builds already own the single CefLifeSpanHandler slot.
+                if (finishPendingClose(browser)) return;
                 if (NEW_TAB_HANDLERS.containsKey(browser)) {
                     // Best-effort early injection lets MineScreen's capture listener precede game
                     // scripts that register mousemove handlers during iframe initialization.
@@ -320,6 +345,11 @@ public final class BrowserRequestPolicy {
         });
         client.addLifeSpanHandler(new CefLifeSpanHandlerAdapter() {
             @Override
+            public void onAfterCreated(CefBrowser browser) {
+                finishPendingClose(browser);
+            }
+
+            @Override
             public boolean onBeforePopup(CefBrowser browser, CefFrame frame, String targetUrl,
                     String targetFrameName) {
                 if (isAllowedRequest(targetUrl)) {
@@ -333,6 +363,22 @@ public final class BrowserRequestPolicy {
             }
         });
         installed = true;
+    }
+
+    static void closeTab(MCEFBrowser browser) {
+        // JCEF latches isClosing on the first close(true), even if no native browser exists
+        // yet. Wait for the native id or the page can keep decoding after the tab disappears.
+        CLOSE_ON_CREATION.add(browser);
+        if (browser.getIdentifier() > 0) finishPendingClose(browser);
+    }
+
+    private static boolean finishPendingClose(CefBrowser browser) {
+        if (!(browser instanceof MCEFBrowser tab) || !CLOSE_ON_CREATION.remove(browser)) return false;
+        // The MCEF overload also frees the GL texture, unlike CefBrowser.close(boolean).
+        // execute() may run inline inside CEF's creation callback and destroy a native object
+        // still on the stack. Always enqueue for the next Minecraft task drain instead.
+        Minecraft.getInstance().tell(tab::close);
+        return true;
     }
 
     /** Installs the target=_blank/window.open bridge in the current main-frame document. */
@@ -413,7 +459,15 @@ public final class BrowserRequestPolicy {
 
     /** Main-frame state only; iframe failures must not replace an otherwise usable page. */
     public record BrowserLoadState(boolean loading, boolean failed, int statusCode,
-            String message, String url) {
+            String message, String url, boolean firstPaint) {
+        public BrowserLoadState(boolean loading, boolean failed, int statusCode, String message, String url) {
+            this(loading, failed, statusCode, message, url, false);
+        }
+
+        static BrowserLoadState painted(String url) {
+            return new BrowserLoadState(false, false, 0, "", clean(url), true);
+        }
+
         static BrowserLoadState loading(String url) {
             return new BrowserLoadState(true, false, 0, "", clean(url));
         }
@@ -432,7 +486,7 @@ public final class BrowserRequestPolicy {
     }
 
     public static boolean isAllowed(String value) {
-        return NetworkRequestPolicy.isAllowed(value);
+        return NetworkRequestPolicy.isWebAllowed(value);
     }
 
     /** Policy used by Chromium after an approved page is running, including renderer-local URLs. */

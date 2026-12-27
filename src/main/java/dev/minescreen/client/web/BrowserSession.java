@@ -8,6 +8,12 @@ public interface BrowserSession extends ScreenContentSession, ScreenInputTarget 
     record TabInfo(int index, String title, String url, boolean active) {
     }
 
+    /** Display-only check. This does not authorize navigation to any additional schemes. */
+    static boolean blankPage(String url) {
+        return url == null || url.isBlank() || url.equalsIgnoreCase("about:blank")
+                || url.equalsIgnoreCase("about://blank");
+    }
+
     String currentUrl();
 
     boolean navigate(String url);

@@ -34,7 +34,8 @@ public final class ClientCarriageTrainState {
                     turnaroundStation == null ? "" : turnaroundStation));
         }
         Cached cached = CACHE.get(key);
-        if (cached == null) return fallback;
+        // A station sign has no local carriage fallback once a train leaves server tracking range.
+        if (cached == null || fallback == null && now - cached.receivedAt() > 2 * REFRESH_TICKS) return fallback;
         if (fallback != null && fallback.phase() != MovingStructureCompat.ArrivalPhase.NO_ROUTE
                 && (!fallback.stationName().equals(cached.status().stationName())
                         || (fallback.phase() == MovingStructureCompat.ArrivalPhase.ARRIVED)

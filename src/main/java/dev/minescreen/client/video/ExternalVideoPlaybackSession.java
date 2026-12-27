@@ -4,13 +4,14 @@ import java.nio.file.Path;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
-import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.minescreen.MineScreen;
 import dev.minescreen.MineScreenConfig;
 import dev.minescreen.MineScreenClientConfig;
 import dev.minescreen.ScreenGroup;
+import dev.minescreen.client.ScreenLightColors;
 import dev.minescreen.client.ScreenRenderType;
+import dev.minescreen.client.ScreenTextureManager;
 import dev.minescreen.client.ScreenVisibility;
 import dev.minescreen.client.compat.CompatibilityManager;
 import dev.minescreen.client.compat.PlatformFingerprint;
@@ -32,6 +33,7 @@ public final class ExternalVideoPlaybackSession implements ScreenContentSession 
     private final Path ffprobe;
     private final ResourceLocation textureLocation;
     private final ExternalPositionalVideoAudio audio;
+    private final ScreenLightColors light = new ScreenLightColors();
     private FrameRingBuffer ring;
     private ExternalFfmpegVideoDecoder decoder;
     private DynamicTexture texture;
@@ -56,18 +58,19 @@ public final class ExternalVideoPlaybackSession implements ScreenContentSession 
         UUID id = group.groupId();
         textureLocation = ResourceLocation.fromNamespaceAndPath(MineScreen.MOD_ID,
                 "external_video/" + id.toString().replace('-', '_'));
-        startBackend();
         audio = new ExternalPositionalVideoAudio(ffmpeg, source, profile.loop, profile.volume);
+        startBackend();
     }
 
     private void startBackend() {
         ring = new FrameRingBuffer(width, height);
-        texture = new DynamicTexture(new NativeImage(NativeImage.Format.RGBA, width, height, false));
-        Minecraft.getInstance().getTextureManager().register(textureLocation, texture);
+        light.reset();
         decoder = new ExternalFfmpegVideoDecoder(source, ring, ffmpeg, ffprobe, width, height,
                 nearFps());
         decoder.setLoop(profile.loop);
-        decoder.setPaused(paused);
+        decoder.setPlaybackClock(audio::clockMs);
+        // Prime the first image immediately, but wait for the sound executor before advancing.
+        decoder.setPaused(true);
         if (positionMs > 0L) {
             decoder.seek(positionMs);
         }
@@ -78,7 +81,18 @@ public final class ExternalVideoPlaybackSession implements ScreenContentSession 
 
     @Override
     public ScreenRenderSource renderSource() {
+        lastRenderedNanos = System.nanoTime();
+        if (texture == null && !decoder.hasCurrentFrame()) return ScreenTextureManager.blackRenderSource();
         return new ScreenRenderSource(ScreenRenderType.screen(textureLocation), this::prepareTexture);
+    }
+
+    public ScreenLightColors lightColors() {
+        return light;
+    }
+
+    @Override
+    public int currentLightLevel() {
+        return light.level();
     }
 
     private void prepareTexture() {
@@ -86,9 +100,14 @@ public final class ExternalVideoPlaybackSession implements ScreenContentSession 
         VideoFrame frame = ring.pollLatest();
         if (frame != null) {
             try {
+                int w = frame.image().getWidth(), h = frame.image().getHeight();
+                if (texture == null || texture.getPixels().getWidth() != w || texture.getPixels().getHeight() != h) {
+                    texture = new DynamicTexture(w, h, false);
+                    Minecraft.getInstance().getTextureManager().register(textureLocation, texture);
+                }
+                light.update(w, h, frame.image()::getPixelRGBA, lastRenderedNanos);
                 texture.bind();
-                frame.image().upload(0, 0, 0, 0, 0, width, height,
-                        false, false, false, false);
+                frame.image().upload(0, 0, 0, 0, 0, w, h, true, false, false, false);
                 positionMs = frame.ptsMicros() / 1000L;
             } finally {
                 ring.release(frame);
@@ -102,18 +121,14 @@ public final class ExternalVideoPlaybackSession implements ScreenContentSession 
         ScreenVisibility.State visibility = ScreenVisibility.evaluate(group);
         decoder.setTargetFps(visibility.far() ? farFps() : nearFps());
         boolean shouldSuspend = !visibility.active() && decoder.decodedFrames() > 0L
-                && System.nanoTime() - lastRenderedNanos > TimeUnit.MILLISECONDS.toNanos(750L);
-        if (suspended != shouldSuspend) {
-            suspended = shouldSuspend;
-            decoder.setPaused(paused || suspended);
-        }
-        boolean stopped = !profile.loop && decoder.ended();
-        audio.tick(group, !paused && !suspended && !stopped, decoder.positionMs());
-        long audioClock = audio.clockMs();
-        if (!paused && !suspended && audioClock >= 0L
-                && Math.abs(audioClock - decoder.positionMs()) > 250L) {
-            decoder.seek(audioClock);
-        }
+                && System.nanoTime() - lastRenderedNanos > TimeUnit.MILLISECONDS.toNanos(
+                        visibility.inRange() ? 2500L : 750L);
+        suspended = shouldSuspend;
+        boolean playing = !paused && !suspended && !decoder.ended() && decoder.errorMessage() == null;
+        // Throughput adaptation may replace the video process without interrupting audio.
+        boolean ready = decoder.hasCurrentFrame() || audio.clockMs() >= 0L;
+        audio.tick(group, playing && ready, decoder.positionMs());
+        decoder.setPaused(!playing || !ready || audio.buffering());
     }
 
     @Override
@@ -123,6 +138,7 @@ public final class ExternalVideoPlaybackSession implements ScreenContentSession 
             return;
         }
         positionMs = decoder.positionMs();
+        audio.seek();
         closeBackend();
         width = dimensions[0];
         height = dimensions[1];
@@ -135,17 +151,22 @@ public final class ExternalVideoPlaybackSession implements ScreenContentSession 
     @Override
     public void seek(long positionMs) {
         this.positionMs = Math.max(0L, positionMs);
+        light.reset();
+        decoder.setPaused(true);
         decoder.seek(this.positionMs);
-        audio.seek(this.positionMs);
+        audio.seek();
     }
 
     @Override
     public void setPaused(boolean paused) {
         this.paused = paused;
-        if (!paused && decoder.ended()) {
-            decoder.seek(0L);
+        if (paused) {
+            decoder.setPaused(true);
+            audio.seek();
+        } else if (decoder.ended()) {
+            seek(0L);
         }
-        decoder.setPaused(paused || suspended);
+        // tick() resumes the decoder after audio priming, including a seek while paused.
     }
 
     @Override public void setVolume(float volume) { audio.setVolume(volume); }
@@ -165,7 +186,9 @@ public final class ExternalVideoPlaybackSession implements ScreenContentSession 
     private void closeBackend() {
         if (decoder != null) decoder.close();
         if (ring != null) ring.close();
-        Minecraft.getInstance().getTextureManager().release(textureLocation);
+        if (texture != null) Minecraft.getInstance().getTextureManager().release(textureLocation);
+        texture = null;
+        ScreenRenderType.release(textureLocation);
     }
 
     private static boolean mobileRuntime() {

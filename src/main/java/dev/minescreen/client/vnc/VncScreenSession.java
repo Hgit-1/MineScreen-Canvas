@@ -8,6 +8,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import dev.minescreen.MineScreen;
 import dev.minescreen.ScreenGroup;
 import dev.minescreen.client.ScreenInputTarget;
+import dev.minescreen.client.ScreenLightColors;
 import dev.minescreen.client.ScreenRenderType;
 import dev.minescreen.client.ScreenTextureManager;
 import dev.minescreen.client.ScreenVisibility;
@@ -33,6 +34,7 @@ public final class VncScreenSession implements ScreenContentSession, ScreenInput
     private NativeImage image;
     private int textureWidth;
     private int textureHeight;
+    private final ScreenLightColors light = new ScreenLightColors();
     private int buttonMask;
     private boolean failureReported;
     private boolean connectedReported;
@@ -100,7 +102,7 @@ public final class VncScreenSession implements ScreenContentSession, ScreenInput
         RenderSystem.assertOnRenderThreadOrInit();
         RfbFramebufferUpdate update;
         int processed = 0;
-        while (processed++ < 8 && (update = client.pollUpdate()) != null) {
+        while (processed < 8 && (update = client.pollUpdate()) != null) {
             try {
                 if (texture == null || textureWidth != update.framebufferWidth()
                         || textureHeight != update.framebufferHeight()) {
@@ -112,10 +114,17 @@ public final class VncScreenSession implements ScreenContentSession, ScreenInput
                 texture.bind();
                 image.upload(0, update.x(), update.y(), update.x(), update.y(), update.width(),
                         update.height(), false, false, false, false);
+                processed++;
             } finally {
                 update.close();
             }
         }
+        if (processed > 0) light.sample(textureWidth, textureHeight, image::getPixelRGBA);
+    }
+
+    @Override
+    public int currentLightLevel() {
+        return texture == null ? -1 : light.level();
     }
 
     private void replaceTexture(int width, int height) {
@@ -125,7 +134,8 @@ public final class VncScreenSession implements ScreenContentSession, ScreenInput
         if (texture != null) {
             Minecraft.getInstance().getTextureManager().release(textureLocation);
         }
-        image = new NativeImage(NativeImage.Format.RGBA, width, height, false);
+        light.reset();
+        image = new NativeImage(NativeImage.Format.RGBA, width, height, true);
         texture = new DynamicTexture(image);
         textureWidth = width;
         textureHeight = height;

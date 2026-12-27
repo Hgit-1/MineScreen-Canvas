@@ -12,6 +12,23 @@ public final class NetworkRequestPolicy {
     private NetworkRequestPolicy() {
     }
 
+    /** Browser URLs only: never apply the public web default to VNC endpoints or media. */
+    public static boolean isWebAllowed(String value) {
+        if (ClientSecurityPolicy.privateSingleplayer()) return isAllowed(value);
+        try {
+            URI uri = URI.create(value);
+            if ("file".equalsIgnoreCase(uri.getScheme())) return MineScreenConfig.ALLOW_FILE_PROTOCOL.get();
+            var policy = MineScreenConfig.multiplayerWebPolicy();
+            if (!policy.allowsReference(uri)) return false;
+            for (InetAddress address : InetAddress.getAllByName(uri.getHost())) {
+                if (!policy.allowsAddress(uri, address)) return false;
+            }
+            return true;
+        } catch (RuntimeException | java.net.UnknownHostException invalid) {
+            return false;
+        }
+    }
+
     public static boolean isAllowed(String value) {
         if (ClientSecurityPolicy.unrestrictedSingleplayer()) {
             return true;
@@ -89,7 +106,7 @@ public final class NetworkRequestPolicy {
         } catch (RuntimeException ignored) {
             return false;
         }
-        return isAllowed(value);
+        return isWebAllowed(value);
     }
 
     /**
@@ -101,11 +118,13 @@ public final class NetworkRequestPolicy {
         if (ClientSecurityPolicy.unrestrictedSingleplayer()) {
             return true;
         }
-        if (!isAllowedRequest(requestUrl) || remoteAddress == null || remoteAddress.isBlank()) {
-            return remoteAddress == null || remoteAddress.isBlank();
-        }
+        if (!isAllowedRequest(requestUrl)) return false;
+        if (remoteAddress == null || remoteAddress.isBlank()) return true;
         try {
             InetAddress address = InetAddress.getByName(remoteAddress);
+            if (!ClientSecurityPolicy.privateSingleplayer()) {
+                return MineScreenConfig.multiplayerWebPolicy().allowsAddress(URI.create(requestUrl), address);
+            }
             byte[] bytes = address.getAddress();
             boolean cloudMetadata = bytes.length == 4 && (bytes[0] & 0xFF) == 169
                     && (bytes[1] & 0xFF) == 254 && (bytes[2] & 0xFF) == 169

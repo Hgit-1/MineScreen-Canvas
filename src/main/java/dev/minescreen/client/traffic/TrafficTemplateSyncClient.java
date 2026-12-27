@@ -3,6 +3,7 @@ package dev.minescreen.client.traffic;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 import com.mojang.logging.LogUtils;
@@ -23,11 +24,22 @@ public final class TrafficTemplateSyncClient {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Map<String, String> ANNOUNCED = new HashMap<>();
     private static final Map<Key, Assembly> DOWNLOADS = new HashMap<>();
+    private static final Map<Key, RequestState> REQUESTS = new LinkedHashMap<>();
+    private static final int MAX_PENDING_REQUESTS = 128;
+    private static final long REQUEST_INTERVAL_NANOS =
+            java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(300L);
+    private static final long REQUEST_RETRY_NANOS =
+            java.util.concurrent.TimeUnit.SECONDS.toNanos(5L);
+    private static final long MAX_UPLOAD_BYTES_PER_SECOND =
+            TrafficTemplateManifest.MAX_BYTES * 4L;
     private static Level connectionLevel;
     private static boolean catalogRequested;
     private static boolean repositoryDirty = true;
     private static final long ASSEMBLY_TIMEOUT_NANOS =
             java.util.concurrent.TimeUnit.SECONDS.toNanos(30L);
+    private static long nextRequestNanos;
+    private static long uploadWindowNanos;
+    private static long uploadWindowBytes;
 
     private TrafficTemplateSyncClient() {
     }
@@ -50,19 +62,21 @@ public final class TrafficTemplateSyncClient {
             PacketDistributor.sendToServer(new TrafficTemplateCatalogRequestPayload());
             catalogRequested = true;
         }
-        if (!repositoryDirty) return;
-        repositoryDirty = false;
-        Map<String, String> current = new HashMap<>();
-        for (TrafficTemplateRepository.SynchronizedTemplateInfo template
-                : TrafficTemplateRepository.synchronizedTemplateCatalog()) {
-            current.put(template.id(), template.sha256());
-            if (!template.sha256().equals(ANNOUNCED.get(template.id()))) {
-                PacketDistributor.sendToServer(new TrafficTemplateAnnouncePayload(template.id(),
-                        template.sha256(), template.size()));
-                ANNOUNCED.put(template.id(), template.sha256());
+        if (repositoryDirty) {
+            repositoryDirty = false;
+            Map<String, String> current = new HashMap<>();
+            for (TrafficTemplateRepository.SynchronizedTemplateInfo template
+                    : TrafficTemplateRepository.synchronizedTemplateCatalog()) {
+                current.put(template.id(), template.sha256());
+                if (!template.sha256().equals(ANNOUNCED.get(template.id()))) {
+                    PacketDistributor.sendToServer(new TrafficTemplateAnnouncePayload(template.id(),
+                            template.sha256(), template.size()));
+                    ANNOUNCED.put(template.id(), template.sha256());
+                }
             }
+            ANNOUNCED.keySet().removeIf(id -> !current.containsKey(id));
         }
-        ANNOUNCED.keySet().removeIf(id -> !current.containsKey(id));
+        pumpRequests();
     }
 
     public static void acceptAnnouncement(TrafficTemplateAnnouncePayload payload) {
@@ -74,15 +88,17 @@ public final class TrafficTemplateSyncClient {
                         payload.sha256())) {
             return;
         }
-        PacketDistributor.sendToServer(new TrafficTemplateRequestPayload(payload.templateId(),
-                payload.sha256()));
+        Key key = new Key(payload.templateId(), payload.sha256());
+        if (!REQUESTS.containsKey(key) && REQUESTS.size() < MAX_PENDING_REQUESTS) {
+            REQUESTS.put(key, new RequestState());
+        }
     }
 
     public static void acceptRequest(TrafficTemplateRequestPayload payload) {
         if (!MineScreenConfig.TRAFFIC_TEMPLATE_SYNC.get()) return;
         byte[] bytes = TrafficTemplateRepository.synchronizedTemplateBytes(payload.templateId(),
                 payload.sha256());
-        if (bytes == null) return;
+        if (bytes == null || !reserveUpload(bytes.length)) return;
         sendChunks(bytes, payload.templateId(), payload.sha256());
     }
 
@@ -109,6 +125,7 @@ public final class TrafficTemplateSyncClient {
         try {
             TrafficTemplateRepository.installSynchronizedTemplate(payload.templateId(),
                     payload.sha256(), bytes);
+            REQUESTS.remove(key);
         } catch (IOException exception) {
             LOGGER.warn("Unable to install synchronized traffic template {}", payload.templateId(),
                     exception);
@@ -124,6 +141,43 @@ public final class TrafficTemplateSyncClient {
             PacketDistributor.sendToServer(new TrafficTemplateChunkPayload(id, sha256,
                     bytes.length, index, total, Arrays.copyOfRange(bytes, start, end)));
         }
+    }
+
+    private static void pumpRequests() {
+        long now = System.nanoTime();
+        REQUESTS.entrySet().removeIf(entry ->
+                TrafficTemplateRepository.hasSynchronizedTemplate(entry.getKey().id,
+                        entry.getKey().hash)
+                        || entry.getValue().attempts >= 3
+                                && now - entry.getValue().lastRequestNanos
+                                        >= ASSEMBLY_TIMEOUT_NANOS);
+        if (now < nextRequestNanos) return;
+        Map.Entry<Key, RequestState> selected = REQUESTS.entrySet().stream()
+                .filter(entry -> entry.getValue().attempts == 0).findFirst().orElse(null);
+        if (selected == null) {
+            selected = REQUESTS.entrySet().stream()
+                    .filter(entry -> entry.getValue().attempts < 3
+                            && now - entry.getValue().lastRequestNanos >= REQUEST_RETRY_NANOS)
+                    .findFirst().orElse(null);
+        }
+        if (selected == null) return;
+        selected.getValue().attempts++;
+        selected.getValue().lastRequestNanos = now;
+        nextRequestNanos = now + REQUEST_INTERVAL_NANOS;
+        PacketDistributor.sendToServer(new TrafficTemplateRequestPayload(
+                selected.getKey().id, selected.getKey().hash));
+    }
+
+    private static boolean reserveUpload(int bytes) {
+        long now = System.nanoTime();
+        if (uploadWindowNanos == 0L
+                || now - uploadWindowNanos >= java.util.concurrent.TimeUnit.SECONDS.toNanos(1L)) {
+            uploadWindowNanos = now;
+            uploadWindowBytes = 0L;
+        }
+        if (bytes < 0 || uploadWindowBytes + bytes > MAX_UPLOAD_BYTES_PER_SECOND) return false;
+        uploadWindowBytes += bytes;
+        return true;
     }
 
     private static boolean valid(TrafficTemplateChunkPayload payload) {
@@ -149,9 +203,18 @@ public final class TrafficTemplateSyncClient {
         repositoryDirty = true;
         ANNOUNCED.clear();
         DOWNLOADS.clear();
+        REQUESTS.clear();
+        nextRequestNanos = 0L;
+        uploadWindowNanos = 0L;
+        uploadWindowBytes = 0L;
     }
 
     private record Key(String id, String hash) {
+    }
+
+    private static final class RequestState {
+        private int attempts;
+        private long lastRequestNanos;
     }
 
     private static final class Assembly {

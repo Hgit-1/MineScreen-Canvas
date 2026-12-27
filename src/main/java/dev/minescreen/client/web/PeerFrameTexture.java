@@ -1,18 +1,18 @@
 package dev.minescreen.client.web;
 
 import java.awt.image.BufferedImage;
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.Base64;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-
-import javax.imageio.ImageIO;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import dev.minescreen.MineScreen;
+import dev.minescreen.client.ScreenLightColors;
 import dev.minescreen.client.ScreenRenderType;
 import dev.minescreen.client.content.ScreenRenderSource;
 import dev.minescreen.client.video.NativeImageAccess;
@@ -25,14 +25,17 @@ import org.lwjgl.system.MemoryUtil;
 final class PeerFrameTexture implements AutoCloseable {
     private final ResourceLocation location;
     private final Executor codecExecutor;
-    private final AtomicReference<byte[]> encoded = new AtomicReference<>();
+    private final AtomicReference<EncodedFrame> encoded = new AtomicReference<>();
     private final AtomicReference<DecodedFrame> decoded = new AtomicReference<>();
     private final AtomicBoolean decoding = new AtomicBoolean();
+    private final AtomicLong generation = new AtomicLong();
+    private final ScreenLightColors light = new ScreenLightColors();
     private DynamicTexture texture;
     private NativeImage image;
     private int width;
     private int height;
     private volatile boolean closed;
+    private volatile long lastDecodeNanos;
 
     PeerFrameTexture(UUID groupId, Executor codecExecutor) {
         this.codecExecutor = codecExecutor;
@@ -44,12 +47,31 @@ final class PeerFrameTexture implements AutoCloseable {
         if (closed || jpeg.length == 0) {
             return;
         }
-        encoded.set(jpeg);
+        encoded.set(new EncodedFrame(generation.get(), jpeg, null));
+        scheduleDecode();
+    }
+
+    void acceptBase64(String jpeg) {
+        if (closed || jpeg.isEmpty()) return;
+        encoded.set(new EncodedFrame(generation.get(), null, jpeg));
         scheduleDecode();
     }
 
     boolean ready() {
         return texture != null || decoded.get() != null;
+    }
+
+    long lastDecodeNanos() {
+        return lastDecodeNanos;
+    }
+
+    void invalidate() {
+        generation.incrementAndGet();
+        lastDecodeNanos = 0L;
+        light.reset();
+        encoded.set(null);
+        DecodedFrame pending = decoded.getAndSet(null);
+        if (pending != null) pending.close();
     }
 
     ScreenRenderSource renderSource() {
@@ -61,6 +83,10 @@ final class PeerFrameTexture implements AutoCloseable {
     int textureId() {
         uploadLatest();
         return texture == null ? 0 : texture.getId();
+    }
+
+    int currentLightLevel() {
+        return texture == null ? -1 : light.level();
     }
 
     int width() {
@@ -82,12 +108,34 @@ final class PeerFrameTexture implements AutoCloseable {
         }
         codecExecutor.execute(() -> {
             try {
-                byte[] next;
+                EncodedFrame next;
                 while (!closed && (next = encoded.getAndSet(null)) != null) {
-                    DecodedFrame frame = decode(next);
+                    DecodedFrame frame;
+                    try {
+                        frame = decode(next.jpeg != null ? next.jpeg : Base64.getDecoder().decode(next.base64));
+                    } catch (RuntimeException rejectedFrame) {
+                        // A participant relay can be modified or compromised. Invalid JPEGs must
+                        // neither refresh the stale-frame timer nor churn the codec worker pool.
+                        continue;
+                    }
+                    if (closed || next.generation != generation.get()) {
+                        frame.close();
+                        continue;
+                    }
                     DecodedFrame old = decoded.getAndSet(frame);
                     if (old != null) {
                         old.close();
+                    }
+                    if (closed || next.generation != generation.get()) {
+                        if (decoded.compareAndSet(frame, null)) frame.close();
+                        if (closed) break;
+                        continue;
+                    }
+                    lastDecodeNanos = System.nanoTime();
+                    if (closed || next.generation != generation.get()) {
+                        lastDecodeNanos = 0L;
+                        if (decoded.compareAndSet(frame, null)) frame.close();
+                        if (closed) break;
                     }
                 }
             } finally {
@@ -101,25 +149,17 @@ final class PeerFrameTexture implements AutoCloseable {
 
     private static DecodedFrame decode(byte[] jpeg) {
         try {
-            BufferedImage source = ImageIO.read(new ByteArrayInputStream(jpeg));
-            if (source == null || source.getWidth() < 1 || source.getHeight() < 1
-                    || (long) source.getWidth() * source.getHeight() > 8_294_400L) {
-                throw new IOException("Invalid peer WEB JPEG");
-            }
+            BufferedImage source = BrowserJpeg.read(jpeg);
             int width = source.getWidth();
             int height = source.getHeight();
             ByteBuffer rgba = MemoryUtil.memAlloc(Math.multiplyExact(width * height, 4));
-            for (int y = 0; y < height; y++) {
-                for (int x = 0; x < width; x++) {
-                    int argb = source.getRGB(x, y);
-                    rgba.put((byte) (argb >>> 16));
-                    rgba.put((byte) (argb >>> 8));
-                    rgba.put((byte) argb);
-                    rgba.put((byte) 0xFF);
-                }
+            try {
+                BrowserJpeg.writeRgba(source, rgba);
+                return new DecodedFrame(width, height, rgba.flip());
+            } catch (RuntimeException failure) {
+                MemoryUtil.memFree(rgba);
+                throw failure;
             }
-            rgba.flip();
-            return new DecodedFrame(width, height, rgba);
         } catch (IOException | RuntimeException exception) {
             throw new IllegalStateException("Unable to decode peer WEB frame", exception);
         }
@@ -139,6 +179,7 @@ final class PeerFrameTexture implements AutoCloseable {
             }
             NativeImageAccess.copyRgba(image, MemoryUtil.memAddress(frame.rgba),
                     (long) width * height * 4L);
+            light.sample(width, height, image::getPixelRGBA);
             texture.bind();
             image.upload(0, 0, 0, 0, 0, width, height,
                     false, false, false, false);
@@ -152,6 +193,7 @@ final class PeerFrameTexture implements AutoCloseable {
             Minecraft.getInstance().getTextureManager().release(location);
         }
         image = new NativeImage(NativeImage.Format.RGBA, nextWidth, nextHeight, false);
+        light.reset();
         texture = new DynamicTexture(image);
         width = nextWidth;
         height = nextHeight;
@@ -169,6 +211,7 @@ final class PeerFrameTexture implements AutoCloseable {
         Runnable release = () -> {
             if (texture != null) {
                 Minecraft.getInstance().getTextureManager().release(location);
+                ScreenRenderType.release(location);
                 texture = null;
                 image = null;
             }
@@ -185,5 +228,8 @@ final class PeerFrameTexture implements AutoCloseable {
         public void close() {
             MemoryUtil.memFree(rgba);
         }
+    }
+
+    private record EncodedFrame(long generation, byte[] jpeg, String base64) {
     }
 }

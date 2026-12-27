@@ -10,7 +10,7 @@ import net.minecraft.network.chat.Component;
 import org.lwjgl.util.tinyfd.TinyFileDialogs;
 
 /** High-contrast combined runtime installer inspired by MCEF's familiar startup screen. */
-public final class RuntimeDownloadScreen extends Screen {
+public final class RuntimeDownloadScreen extends ResponsiveMineScreen {
     private final Screen parent;
     private final Screen mcefDownloader;
     private FfmpegRuntimeManager.State widgetState;
@@ -35,6 +35,7 @@ public final class RuntimeDownloadScreen extends Screen {
 
     @Override
     protected void init() {
+        configureResponsiveLayout(524, 312);
         rebuildButtons();
     }
 
@@ -42,19 +43,20 @@ public final class RuntimeDownloadScreen extends Screen {
         clearWidgets();
         widgetState = FfmpegRuntimeManager.snapshot().state();
         if (widgetState == FfmpegRuntimeManager.State.FAILED) {
-            int y = height / 2 + 112;
+            int center = layoutWidth() / 2;
+            int y = layoutHeight() / 2 + 112;
             addRenderableWidget(MineScreenButton.create(
                     Component.translatable("screen.minescreen.runtime_download.retry"),
-                    button -> FfmpegRuntimeManager.retry(), width / 2 - 246, y, 116, 20));
+                    button -> FfmpegRuntimeManager.retry(), center - 246, y, 116, 20));
             addRenderableWidget(MineScreenButton.create(
                     Component.translatable("screen.minescreen.runtime_download.import"),
-                    button -> chooseArchive(), width / 2 - 124, y, 116, 20));
+                    button -> chooseArchive(), center - 124, y, 116, 20));
             addRenderableWidget(MineScreenButton.create(
                     Component.translatable("screen.minescreen.runtime_download.copy_url"),
-                    button -> copyManualUrl(), width / 2 - 2, y, 116, 20));
+                    button -> copyManualUrl(), center - 2, y, 116, 20));
             addRenderableWidget(MineScreenButton.create(
                     Component.translatable("screen.minescreen.runtime_download.continue"),
-                    button -> finish(), width / 2 + 120, y, 126, 20));
+                    button -> finish(), center + 120, y, 126, 20));
         }
     }
 
@@ -78,8 +80,13 @@ public final class RuntimeDownloadScreen extends Screen {
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         renderBackground(graphics, mouseX, mouseY, partialTick);
         graphics.fill(0, 0, width, height, 0xB018202B);
-        int center = width / 2;
-        int top = Math.max(38, height / 2 - 132);
+        renderResponsive(graphics, mouseX, mouseY, partialTick,
+                (x, y, partial) -> renderForeground(graphics, x, y, partial));
+    }
+
+    private void renderForeground(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        int center = layoutWidth() / 2;
+        int top = layoutHeight() / 2 - 132;
         graphics.drawCenteredString(font, title, center, top, 0xFFFFC95A);
         graphics.drawCenteredString(font,
                 Component.translatable("screen.minescreen.runtime_download.security"),
@@ -109,21 +116,24 @@ public final class RuntimeDownloadScreen extends Screen {
             graphics.drawCenteredString(font,
                     Component.translatable("screen.minescreen.runtime_download.manual_file",
                             ffmpeg.fileName()), center, row, 0xFFFFD35E);
-            graphics.drawCenteredString(font, elide(ffmpeg.manualUrl(), width - 44), center,
+            graphics.drawCenteredString(font, elide(ffmpeg.manualUrl(), layoutWidth() - 44), center,
                     row + 13, 0xFF9FC7F0);
             graphics.drawCenteredString(font,
                     Component.translatable("screen.minescreen.runtime_download.warning"), center,
                     row + 28, 0xFFFF7777);
         }
         if (!notice.getString().isBlank()) {
-            graphics.drawCenteredString(font, notice, center, height - 32, 0xFFFF7777);
+            graphics.drawCenteredString(font, notice, center, layoutHeight() - 17, 0xFFFF7777);
         }
-        super.render(graphics, mouseX, mouseY, partialTick);
+        // Screen.render would blur the background again, including the progress we just drew.
+        for (var widget : renderables) {
+            widget.render(graphics, mouseX, mouseY, partialTick);
+        }
     }
 
     private void drawProgress(GuiGraphics graphics, int center, int y, Component label,
             String detail, double progress, boolean failed) {
-        int barWidth = Math.min(640, width - 60);
+        int barWidth = Math.min(640, layoutWidth() - 60);
         int left = center - barWidth / 2;
         int percent = (int) Math.round(Math.max(0.0D, Math.min(1.0D, progress)) * 100.0D);
         graphics.drawCenteredString(font, label, center, y, failed ? 0xFFFF7777 : 0xFFF4F8FC);

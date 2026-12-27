@@ -20,6 +20,8 @@ import dev.minescreen.ScreenGeometry;
 import dev.minescreen.ScreenGroup;
 import dev.minescreen.client.compat.MovingStructureCompat;
 import dev.minescreen.client.content.ScreenRenderSource;
+import dev.minescreen.client.traffic.JrLcdStyle;
+import dev.minescreen.client.traffic.LcdStyle;
 import dev.minescreen.client.traffic.TrafficTemplateRepository;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.Font;
@@ -159,6 +161,9 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
                 doorFacePoint(bottom, top, right, group.length(), 1, 1, outward),
                 doorFacePoint(bottom, top, right, group.length(), 0, 1, outward));
 
+        var template = TrafficTemplateRepository.resolve(display.templateId(0));
+        LcdStyle style = LcdStyle.find(template.id());
+        boolean themed = style != null && style != LcdStyle.TRANSIT;
         Vec3 panelBottom = origin.add(up.scale(0.17D));
         Vec3 panelTop = origin.add(up.scale(0.83D));
         solidQuad(buffers.getBuffer(RenderType.textBackground()), poseStack.last().pose(),
@@ -170,7 +175,7 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
                         .add(outward.normalize().scale(0.004D)),
                 doorFacePoint(panelBottom, panelTop, right, group.length(), 0.015F, 1, outward)
                         .add(outward.normalize().scale(0.004D)),
-                0xFF05080D);
+                themed ? style.background : 0xFF05080D);
 
         int logicalWidth = Math.max(144, 144 * group.length());
         Vec3 down = new Vec3(0, -1, 0);
@@ -180,18 +185,19 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
                 (group.length() - 0.08D) / logicalWidth, 0.60D / 64.0D);
         poseStack.pushPose();
         poseStack.mulPose(transform);
-        String rawTemplateId = display.templateId(0) == null ? ""
-                : display.templateId(0).trim().toLowerCase(java.util.Locale.ROOT);
-        if (rawTemplateId.equals("melbourne_metro")
-                || rawTemplateId.startsWith("melbourne_cabin")) {
-            TrafficValues vals = trafficValues(display, 0);
+        TrafficValues values = trafficValues(display, 0);
+        String rawTemplateId = template.id();
+        if (rawTemplateId.equals("melbourne_metro") || rawTemplateId.startsWith("melbourne_cabin")) {
             int doorSide = MovingStructureCompat.carriageDoorSide(display.getLevel(), right,
-                    vals.nextStop());
-            renderMelbourneCabinCeiling(display.getLevel(), vals,
-                    rawTemplateId, 0xFF279FD5, doorSide, logicalWidth, 64, poseStack, buffers);
+                    values.nextStop());
+            renderMelbourneCabinCeiling(display.getLevel(), values, rawTemplateId, 0xFF279FD5,
+                    doorSide, logicalWidth, 64, poseStack, buffers);
+        } else if (JrLcdRenderer.supports(template)) {
+            renderScriptTraffic(display, 0, template, values, logicalWidth, 64, poseStack, buffers);
+        } else if (themed) {
+            renderBuiltin(values, logicalWidth, 64, style, poseStack, buffers);
         } else {
-            renderInfoStrip(trafficValues(display, 0), logicalWidth, display.getLevel(),
-                    poseStack, buffers);
+            renderInfoStrip(values, logicalWidth, display.getLevel(), poseStack, buffers);
         }
         renderOverlay(display, 0, logicalWidth, 64, poseStack, buffers);
         poseStack.popPose();
@@ -244,6 +250,7 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
         int bgColor = (rawTplId.equals("melbourne_metro")
                 || rawTplId.startsWith("melbourne_cabin")) ? 0xFF070B10
                 : template.backgroundColor();
+        if (JrLcdRenderer.supports(template)) bgColor = 0xFF111820;
         VertexConsumer background = buffers.getBuffer(RenderType.textBackground());
         solidQuad(background, poseStack.last().pose(),
                 facePoint(bottomStart, ridgeStart, horizontal, length, 0, 1, outward),
@@ -267,6 +274,12 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
         }
         Vec3 down = bottomStart.subtract(ridgeStart).normalize();
         double slopeLength = bottomStart.distanceTo(ridgeStart);
+        // X-axis prisms enumerate both faces from the viewer's right. Rebase the LCD
+        // (including its text overlay) at the opposite end without swapping side settings.
+        if (JrLcdRenderer.supports(template) && horizontal.cross(down).dot(outward) > 0) {
+            ridgeStart = ridgeStart.add(horizontal.scale(length));
+            horizontal = horizontal.scale(-1);
+        }
         Vec3 topLeft = ridgeStart.add(horizontal.normalize().scale(0.06D))
                 .add(down.scale(0.06D)).add(outward.normalize().scale(0.015D));
         int logicalWidth = Math.max(112, 112 * length);
@@ -293,6 +306,7 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
         int bgColor = (rawTplId.equals("melbourne_metro")
                 || rawTplId.startsWith("melbourne_cabin")) ? 0xFF070B10
                 : template.backgroundColor();
+        if (JrLcdRenderer.supports(template)) bgColor = 0xFF111820;
         solidQuad(buffers.getBuffer(RenderType.textBackground()), poseStack.last().pose(),
                 doorFacePoint(bottomStart, topStart, horizontal, length, 0, 0, outward),
                 doorFacePoint(bottomStart, topStart, horizontal, length, 1, 0, outward),
@@ -341,8 +355,12 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
         } else if (template.layout().equals("rmp_native_v1") && template.rmpDiagram() != null) {
             renderRmpTraffic(display, side, template, values, logicalWidth, logicalHeight,
                     poseStack, buffers);
-        } else if (template.layout().equals("script_scene_v1") && !template.scene().isEmpty()) {
+        } else if (JrLcdRenderer.supports(template)
+                || template.layout().equals("script_scene_v1") && !template.scene().isEmpty()) {
             renderScriptTraffic(display, side, template, values, logicalWidth, logicalHeight,
+                    poseStack, buffers);
+        } else if (LcdStyle.find(template.id()) != null) {
+            renderBuiltin(values, logicalWidth, logicalHeight, LcdStyle.find(template.id()),
                     poseStack, buffers);
         } else {
             renderPassengerTraffic(values, logicalWidth, logicalHeight, template.textColor(),
@@ -725,12 +743,32 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
     }
 
     private void renderScriptTraffic(CeilingDisplayBlockEntity display, int side,
-            TrafficTemplateRepository.Template template, TrafficValues values, int width,
+            TrafficTemplateRepository.Template source, TrafficValues values, int width,
             int height, PoseStack poseStack, MultiBufferSource buffers) {
+        JrLcdStyle jr = JrLcdStyle.find(source.id());
+        TrafficTemplateRepository.Template template = source;
+        if (jr != null) {
+            var info = JrTransfers.decode(values.notice());
+            // JR renders the journey phase in its own header. The generic status is not a stop or notice.
+            String notice = values.dynamic() ? info.notice() : LcdBoard.join(values.status(), info.notice());
+            var data = new LcdBoard.Data(values.line(), values.destination(), "", values.nextStop(),
+                    values.eta(), notice, "", info.routes());
+            long ticks = display.getLevel().getGameTime();
+            template = values.dynamic() ? JrLcdPages.live(jr, data, values.upcomingStops(), values.train(), ticks)
+                    : JrLcdPages.resolve(jr, data, java.util.List.of(), 0, 0, false, ticks);
+        }
+        boolean lcd = JrLcdRenderer.supports(template);
+        if (lcd) {
+            if (JrLcdRenderer.draw(template, text -> expand(text, display, side, source, values),
+                    width, height, poseStack, buffers)) return;
+            poseStack.pushPose();
+            height = JrLcdRenderer.scaleFallback(template, width, height, poseStack);
+            width = 320;
+        }
         int order = 0;
         for (TrafficTemplateRepository.SceneElement element : template.scene()) {
             poseStack.pushPose();
-            poseStack.translate(0.0D, 0.0D, sceneLayer(order++));
+            poseStack.translate(0, 0, TrafficTemplateRepository.SceneElement.depth(order++, template.scene().size()));
             Matrix4f pose = poseStack.last().pose();
             double x = element.x() * width;
             double y = element.y() * height;
@@ -745,7 +783,8 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
                 case "line" -> logicalLine(buffers.getBuffer(RenderType.textBackground()), pose, x, y, element.x2() * width,
                         element.y2() * height, Math.max(0.75D, element.size()), element.color());
                 case "text" -> {
-                    String value = expand(element.text(), display, side, template, values);
+                    String value = jr == null ? expand(element.text(), display, side, template, values)
+                            : element.text();
                     if ((element.text().contains("${next}")
                             || element.text().contains("${status}"))
                             && values.transition() < 1.0F) {
@@ -776,7 +815,7 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
                     if (element.align().equals("center")) localX = -font.width(line) * 0.5F;
                     else if (element.align().equals("right")) localX = -font.width(line);
                     poseStack.pushPose();
-                    poseStack.translate(x, y, 0.006D);
+                    poseStack.translate(x, y, 0.001D);
                     if (element.rotation() != 0.0F) {
                         poseStack.mulPose(Axis.ZP.rotationDegrees(element.rotation()));
                     }
@@ -796,6 +835,7 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
             }
             poseStack.popPose();
         }
+        if (lcd) poseStack.popPose();
     }
 
     private TrafficValues trafficValues(CeilingDisplayBlockEntity display, int side) {
@@ -808,7 +848,7 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
             return new TrafficValues(display.line(side), "", display.destination(side),
                     display.nextStop(side), display.eta(side), display.status(side),
                     display.notice(side), 0, 0, java.util.List.of(),
-                    -1L, -1L, MovingStructureCompat.ArrivalPhase.NO_ROUTE, false, 1.0F);
+                    -1L, -1L, MovingStructureCompat.ArrivalPhase.NO_ROUTE, null, 1.0F);
         }
         dev.minescreen.TrainServiceProfile profile = ClientTrainProfileState.profile(
                 train.trainId());
@@ -830,7 +870,7 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
                     train.carriageNumber(),
                     mappedStops(templateId, train.upcomingStops()),
                     train.etaTicks(), train.dwellTicks(),
-                    MovingStructureCompat.ArrivalPhase.NO_ROUTE, true,
+                    MovingStructureCompat.ArrivalPhase.NO_ROUTE, train,
                     stationTransition(display, side, status));
         }
         String line = defaultLine;
@@ -858,7 +898,7 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
                 status, display.notice(side), train.carriageCount(),
                 train.carriageNumber(),
                 mappedStops(templateId, train.upcomingStops()),
-                train.etaTicks(), train.dwellTicks(), train.phase(), true,
+                train.etaTicks(), train.dwellTicks(), train.phase(), train,
                 stationTransition(display, side, stationName));
     }
 
@@ -914,6 +954,32 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
         if (clampArrivalEstimate) seconds = Math.min(90L, seconds);
         return String.format(java.util.Locale.ROOT, "%02d:%02d", seconds / 60L,
                 seconds % 60L);
+    }
+
+    private void renderBuiltin(TrafficValues v, int width, int height, LcdStyle style,
+            PoseStack poseStack, MultiBufferSource buffers) {
+        String lead = !v.dynamic() ? "" : switch (v.phase()) {
+            case ARRIVED -> Component.translatable("screen.minescreen.carriage_info.now_at").getString();
+            case APPROACHING -> Component.translatable("screen.minescreen.carriage_info.arriving").getString();
+            case WAITING_SIGNAL -> Component.translatable("screen.minescreen.ceiling.waiting_signal").getString();
+            case NO_ROUTE -> Component.translatable("screen.minescreen.carriage_info.no_route").getString();
+            default -> "";
+        };
+        String detail = v.notice();
+        if (v.phase() == MovingStructureCompat.ArrivalPhase.ARRIVED || !v.dynamic()) {
+            detail = LcdBoard.join(v.status(), detail);
+        } else if (detail.isBlank() && !v.upcomingStops().isEmpty()) {
+            detail = String.join(" · ", v.upcomingStops());
+        }
+        String car = v.carriageNumber() <= 0 ? "" : Component.translatable(
+                "screen.minescreen.carriage_info.car_number", v.carriageNumber()).getString();
+        String consist = v.carriageCount() <= 0 ? "" : Component.translatable(
+                "screen.minescreen.carriage_info.consist", v.carriageCount()).getString();
+        String service = v.serviceType();
+        String name = (service + " " + trainIdentifier(v.line(), service)).trim();
+        LcdBoard.world(font, poseStack, buffers, width, height, style, style.foreground, 1F,
+                new LcdBoard.Data(name, v.destination(), LcdBoard.join(car, consist), v.nextStop(),
+                        v.eta(), detail, lead));
     }
 
     private void renderPassengerTraffic(TrafficValues values, int width, int height, int color,
@@ -978,8 +1044,8 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
         String clocks = values.phase() == MovingStructureCompat.ArrivalPhase.ARRIVED
                 ? worldClock(level, 0L)
                 : worldClock(level, 0L) + " → " + arrivalClock;
-        int clockWidth = font.width(clocks);
-        int serviceWidth = service.isBlank() ? 0 : Math.min(62, font.width(service) + 6);
+        int clockWidth = Math.min(width / 3, font.width(clocks));
+        int serviceWidth = service.isBlank() ? 0 : Math.min(width / 4, font.width(service) + 6);
         if (!service.isBlank()) {
             drawFitted(service, 4, 4, serviceWidth, serviceColor(service, 0xFFF2F6FF), 0.82F,
                     poseStack, buffers);
@@ -1011,7 +1077,7 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
         float stationX = Math.min(72, width * 0.30F)
                 + (1.0F - values.transition()) * Math.min(24.0F, width * 0.12F);
         drawFitted(station, stationX, 23,
-                width - Math.min(76, width * 0.30F), 0xFFFF665E, 1.55F,
+                width - stationX - 5, 0xFFFF665E, 1.55F,
                 poseStack, buffers);
 
         String footer;
@@ -1043,15 +1109,14 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
         drawFitted(footer, 5, 51, width - 10, footerColor, 0.70F, poseStack, buffers);
     }
 
-    private static float sceneLayer(int order) {
-        return Math.min(1.0F, 0.01F + Math.max(0, order) * 0.015F);
-    }
-
     private record TrafficValues(String line, String serviceType, String destination,
             String nextStop, String eta, String status, String notice, int carriageCount,
             int carriageNumber, java.util.List<String> upcomingStops, long etaTicks,
             long dwellTicks,
-            MovingStructureCompat.ArrivalPhase phase, boolean dynamic, float transition) {
+            MovingStructureCompat.ArrivalPhase phase, MovingStructureCompat.CarriageTrainStatus train, float transition) {
+        boolean dynamic() {
+            return train != null;
+        }
     }
 
     private static final class StationAnimation {
@@ -1076,7 +1141,7 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
                 .replace("${train_model}", profile.trainModel())
                 .replace("${stopping_pattern}", stoppingPattern)
                 .replace("${destination}", values.destination())
-                .replace("${current}", "")
+                .replace("${current}", template.metadata().placeholderDefaults().getOrDefault("current", ""))
                 .replace("${next}", values.nextStop())
                 .replace("${eta}", values.eta())
                 .replace("${status}", values.status())
@@ -1265,8 +1330,10 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
     private void drawFitted(String text, float x, float y, float maximumWidth, int color,
             float scale, PoseStack poseStack, MultiBufferSource buffers) {
         if (text == null || text.isBlank() || maximumWidth <= 1.0F || scale <= 0.0F) return;
-        String clipped = font.plainSubstrByWidth(text,
-                Math.max(1, (int) Math.floor(maximumWidth / scale)));
+        scale = Math.min(scale, Math.max(0.65F, maximumWidth / Math.max(1, font.width(text))));
+        int limit = (int) (maximumWidth / scale);
+        String clipped = font.width(text) <= limit ? text
+                : limit < font.width("…") ? "" : font.plainSubstrByWidth(text, limit - font.width("…")) + "…";
         poseStack.pushPose();
         poseStack.translate(x, y, 0.02F);
         poseStack.scale(scale, scale, 1.0F);

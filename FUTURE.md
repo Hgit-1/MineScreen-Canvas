@@ -96,7 +96,7 @@ own future features and does not promise WebDisplays behavior parity.
 ## 分发与同步
 
 - 视频点播使用内容哈希、分片缓存和可选P2P交换，游戏服务器只同步manifest与时间轴。
-- 实时WEB已提供“权威渲染节点 + JPEG + P2P树形转发”MVP；后续升级为H.264/AV1硬件编码、WebRTC/QUIC、NAT穿透、端到端加密和动态树修复。
+- 实时WEB已提供“权威渲染节点 + JPEG + 经认证 AES-GCM 分段加密的P2P树形转发”MVP；后续升级为H.264/AV1硬件编码、WebRTC/QUIC、NAT穿透、端到端来源认证和动态树修复。
 - 增加媒体文件大小、时长和内容哈希验证，确保同一 `media_id` 映射到一致文件。
 - 改进服务器时钟偏差估计、RTT补偿和小幅播放速率校正，减少视频硬seek。
 - P2P不可用时始终保留客户端直连内容源的安全回退。

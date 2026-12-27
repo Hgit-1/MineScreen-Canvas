@@ -16,6 +16,7 @@ public final class TrafficImportTestHarness {
 
     public static void main(String[] args) throws Exception {
         Path work = Files.createTempDirectory("minescreen-traffic-import-test");
+        testBuiltins(work);
         testScript(work);
         testBrowserExportCompatibility(work);
         testScriptCannotReachJava(work);
@@ -37,6 +38,56 @@ public final class TrafficImportTestHarness {
             }
         }
         System.out.println("trafficImportTest=passed");
+    }
+
+    private static void testBuiltins(Path work) throws Exception {
+        var ids = new java.util.HashSet<String>();
+        Path source = work.resolve("reserved.json");
+        for (LcdStyle style : LcdStyle.values()) {
+            require(ids.add(style.id), "Duplicate built-in ID");
+            var template = TrafficTemplateRepository.resolve(style.id);
+            require(template.id().equals(style.id) && template.textColor() == style.foreground
+                    && template.backgroundColor() == style.background && !template.textSequence().present(),
+                    "Preset unavailable before world load: " + style.id);
+        }
+        require(ids.size() == 6 && LcdStyle.find(" BUILTIN_METRO ") == LcdStyle.METRO,
+                "Incomplete LCD picker or inconsistent ID normalization");
+        for (var preset : TrafficTemplateRepository.Template.MELBOURNE_TEMPLATES) {
+            require(preset.forRole(true).id().startsWith("melbourne_cabin")
+                    && !preset.forRole(false).id().startsWith("melbourne_cabin"),
+                    "Wrong Melbourne template after role switch: " + preset.id());
+            require(ids.add(preset.id()) && TrafficTemplateRepository.resolve(preset.id()) == preset,
+                    "Melbourne preset unavailable before world load: " + preset.id());
+        }
+        var available = TrafficTemplateRepository.availableTemplates();
+        for (var style : JrLcdStyle.values()) {
+            require(ids.add(style.id) && TrafficTemplateRepository.resolve(style.id) == style.template,
+                    "JR East preset unavailable before world load: " + style.id);
+        }
+        require(JrLcdStyle.find(" JR_EAST_TIME ") == JrLcdStyle.TIME
+                && JrLcdStyle.find("jr_east_yamanote_lcd_reconstruction") == null,
+                "JR editor must distinguish bundled presets from imported pages");
+        require(JrLcdStyle.AUTO.page(0, false) == JrLcdStyle.TIME
+                && JrLcdStyle.AUTO.page(100, false) == JrLcdStyle.NEXT
+                && JrLcdStyle.AUTO.page(200, false) == JrLcdStyle.ROUTE
+                && JrLcdStyle.AUTO.page(300, false) == JrLcdStyle.RING
+                && JrLcdStyle.AUTO.page(400, false) == JrLcdStyle.TIME
+                && JrLcdStyle.AUTO.page(100, true) == JrLcdStyle.PLATFORM
+                && JrLcdStyle.NEXT.page(100, true) == JrLcdStyle.NEXT,
+                "JR automatic page selection or manual override failed");
+        require(ids.size() == 19 && available.size() == ids.size()
+                && available.stream().allMatch(t -> ids.contains(t.id())), "Incomplete template list");
+        for (String id : ids) {
+            Files.writeString(source, "{\"id\":\"" + id + "\"}");
+            try {
+                TrafficTemplateRepository.importTemplateForTest(source, work.resolve("templates"));
+                throw new AssertionError("Import replaced built-in style " + id);
+            } catch (java.io.IOException expected) {
+                require(expected.getMessage().contains("Reserved template id"), "Wrong import error");
+            }
+        }
+        require(LcdStyle.find("external_lcd") == null && TrafficTemplateRepository.resolve("missing")
+                == TrafficTemplateRepository.Template.BUILTIN, "Missing template fallback changed");
     }
 
     private static void testScript(Path work) throws Exception {

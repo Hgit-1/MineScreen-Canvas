@@ -1,11 +1,12 @@
 package dev.minescreen.client.audio;
 
-import java.io.IOException;
 import java.nio.file.Path;
+import java.util.concurrent.TimeUnit;
 
 import dev.minescreen.ScreenGroup;
 import dev.minescreen.client.video.VideoSource;
 import net.minecraft.client.Minecraft;
+import net.minecraft.sounds.SoundSource;
 
 /** Positional OpenAL owner for the process-based FFmpeg compatibility backend. */
 public final class ExternalPositionalVideoAudio implements AutoCloseable {
@@ -13,11 +14,11 @@ public final class ExternalPositionalVideoAudio implements AutoCloseable {
     private final VideoSource source;
     private final boolean loop;
     private float volume;
-    private ProcessPcmAudioStream stream;
+    private volatile ProcessPcmAudioStream stream;
     private VideoAudioSound sound;
-    private long clockBaseMs;
-    private long clockBaseNanos;
+    private long startedNanos;
     private boolean unavailable;
+    private boolean retriedUnderrun;
 
     public ExternalPositionalVideoAudio(Path ffmpeg, VideoSource source, boolean loop,
             float volume) {
@@ -28,42 +29,59 @@ public final class ExternalPositionalVideoAudio implements AutoCloseable {
     }
 
     public void tick(ScreenGroup group, boolean shouldPlay, long positionMs) {
-        if (unavailable || !shouldPlay || volume <= 0.0F) {
-            if (!shouldPlay || volume <= 0.0F) stopPlayback();
+        if (!shouldPlay || volume <= 0.0F || muted()) {
+            stopPlayback();
             return;
         }
-        if (sound == null || sound.isStopped()) startPlayback(group, positionMs);
-        else sound.update(group, volume);
+        if (unavailable) return;
+        if (stream != null && stream.interruptedPlayback() && !retriedUnderrun) {
+            // Channel can be released on a device change or a long stall. Re-prime once at
+            // the current picture; never turn a missing/short audio track into a restart loop.
+            retriedUnderrun = true;
+            stopPlayback();
+        }
+        if (stream == null) {
+            startedNanos = System.nanoTime();
+            stream = new ProcessPcmAudioStream(ffmpeg, source, positionMs, loop);
+        }
+        // No track or no streaming source available: let video run on its own clock.
+        if (stream.unavailable() || (buffering()
+                && System.nanoTime() - startedNanos > TimeUnit.SECONDS.toNanos(3))) {
+            unavailable = true;
+            stopPlayback();
+        } else if (sound == null && stream.ready()) {
+            sound = new VideoAudioSound(group, volume, stream);
+            Minecraft.getInstance().getSoundManager().play(sound);
+        } else if (sound != null) {
+            sound.update(group, volume);
+        }
+    }
+
+    private static boolean muted() {
+        var options = Minecraft.getInstance().options;
+        return options.getSoundSourceVolume(SoundSource.MASTER) <= 0.0F
+                || options.getSoundSourceVolume(SoundSource.RECORDS) <= 0.0F;
+    }
+
+    public boolean buffering() {
+        return stream != null && clockMs() < 0;
     }
 
     public long clockMs() {
-        if (sound == null || sound.isStopped()) return -1L;
-        return clockBaseMs + Math.max(0L, System.nanoTime() - clockBaseNanos) / 1_000_000L;
+        ProcessPcmAudioStream current = stream;
+        return current == null ? -1L : current.playedMs();
     }
 
-    public void seek(long positionMs) {
+    public void seek() {
         stopPlayback();
-        clockBaseMs = Math.max(0L, positionMs);
+        unavailable = false;
+        retriedUnderrun = false;
     }
 
     public void setVolume(float volume) {
         this.volume = clamp(volume);
         if (sound != null && !sound.isStopped()) sound.setBaseVolume(this.volume);
         if (this.volume <= 0.0F) stopPlayback();
-    }
-
-    private void startPlayback(ScreenGroup group, long positionMs) {
-        stopPlayback();
-        try {
-            stream = new ProcessPcmAudioStream(ffmpeg, source, positionMs, loop);
-            sound = new VideoAudioSound(group, volume, stream);
-            clockBaseMs = Math.max(0L, positionMs);
-            clockBaseNanos = System.nanoTime();
-            Minecraft.getInstance().getSoundManager().play(sound);
-        } catch (IOException failure) {
-            unavailable = true;
-            stopPlayback();
-        }
     }
 
     private void stopPlayback() {

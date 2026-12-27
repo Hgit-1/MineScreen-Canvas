@@ -47,13 +47,21 @@ public final class MineScreenClientConfig {
             .defineInRange("external_web_max_width", 1280, 320, 3840);
     public static final ModConfigSpec.IntValue EXTERNAL_WEB_MAX_FPS = BUILDER
             .comment("Maximum compatibility-browser screencast frame rate.")
-            .defineInRange("external_web_max_fps", 15, 1, 30);
+            .defineInRange("external_web_max_fps", 30, 1, 30);
     public static final ModConfigSpec.IntValue EXTERNAL_WEB_JPEG_QUALITY = BUILDER
             .comment("Compatibility-browser JPEG screencast quality.")
             .defineInRange("external_web_jpeg_quality", 70, 20, 90);
+    public static final ModConfigSpec.BooleanValue SCREEN_OPTICS = BUILDER
+            .comment("Nearby screen glass, edge glow and video colour spill when no Iris shader pack is active.")
+            .define("screen_optics", true);
     public static final ModConfigSpec.BooleanValue SHOW_COMPATIBILITY_DIAGNOSTICS = BUILDER
             .comment("Show technical operating-system, architecture and backend failure details.")
             .define("show_compatibility_diagnostics", false);
+    public static final ModConfigSpec.BooleanValue REMEMBER_VNC_CREDENTIALS = BUILDER
+            .comment("Persist VNC credentials between game launches. Disabled by default because "
+                    + "classic RFB has no secure password transport; session-only credentials are "
+                    + "safer. Prefer a TLS tunnel when enabling this option.")
+            .define("remember_vnc_credentials", false);
 
     public static final ModConfigSpec SPEC = BUILDER.build();
 

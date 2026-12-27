@@ -10,9 +10,10 @@ public final class ClientSecurityPolicy {
     }
 
     public static boolean unrestrictedSingleplayer() {
-        if (!MineScreenConfig.UNRESTRICTED_SINGLEPLAYER.get()) {
-            return false;
-        }
+        return MineScreenConfig.UNRESTRICTED_SINGLEPLAYER.get() && privateSingleplayer();
+    }
+
+    public static boolean privateSingleplayer() {
         Minecraft minecraft = Minecraft.getInstance();
         IntegratedServer server = minecraft.getSingleplayerServer();
         // Opening to LAN changes the trust boundary, so all normal URL/IP gates apply again.

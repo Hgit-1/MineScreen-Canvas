@@ -2,11 +2,8 @@ package dev.minescreen.network;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -17,6 +14,7 @@ import java.util.WeakHashMap;
 import com.mojang.logging.LogUtils;
 
 import dev.minescreen.MineScreenConfig;
+import dev.minescreen.util.AtomicFileIO;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.storage.LevelResource;
@@ -33,12 +31,15 @@ final class TrafficTemplateSyncServer {
     private static final long DOWNLOAD_COOLDOWN_TICKS = 10L;
     private static final long MAX_UPLOAD_BYTES_PER_SECOND =
             TrafficTemplateManifest.MAX_BYTES * 4L;
+    private static final long MAX_DOWNLOAD_BYTES_PER_SECOND =
+            TrafficTemplateManifest.MAX_BYTES * 4L;
 
     private TrafficTemplateSyncServer() {
     }
 
     static void announce(ServerPlayer player, TrafficTemplateAnnouncePayload payload) {
-        if (!MineScreenConfig.TRAFFIC_TEMPLATE_SYNC.get() || !valid(payload)) return;
+        if (!MineScreenConfig.TRAFFIC_TEMPLATE_SYNC.get() || !mayUpload(player)
+                || !valid(payload)) return;
         State state = state(player.getServer());
         Entry current = state.entries.get(payload.templateId());
         if (current != null && current.sha256.equals(payload.sha256())) return;
@@ -60,7 +61,7 @@ final class TrafficTemplateSyncServer {
         State state = state(player.getServer());
         Entry entry = state.entries.get(payload.templateId());
         if (entry == null || !entry.sha256.equals(payload.sha256())) return;
-        if (!state.allowDownload(player, payload)) return;
+        if (!state.allowDownload(player, payload, entry.bytes.length)) return;
         sendChunks(player, entry);
     }
 
@@ -74,7 +75,8 @@ final class TrafficTemplateSyncServer {
     }
 
     static void chunk(ServerPlayer player, TrafficTemplateChunkPayload payload) {
-        if (!MineScreenConfig.TRAFFIC_TEMPLATE_SYNC.get() || !valid(payload)) return;
+        if (!MineScreenConfig.TRAFFIC_TEMPLATE_SYNC.get() || !mayUpload(player)
+                || !valid(payload)) return;
         State state = state(player.getServer());
         state.pruneAssemblies();
         if (!state.reserveUpload(player, payload.data().length)) return;
@@ -147,6 +149,23 @@ final class TrafficTemplateSyncServer {
         return player.hasPermissions(2) || entry.owner != null && entry.owner.equals(player.getUUID());
     }
 
+    private static boolean mayUpload(ServerPlayer player) {
+        return !MineScreenConfig.TRAFFIC_TEMPLATE_UPLOAD_OP_ONLY.get()
+                || player.hasPermissions(2);
+    }
+
+    static void releasePlayer(UUID playerId) {
+        synchronized (STATES) {
+            for (State state : STATES.values()) state.releasePlayer(playerId);
+        }
+    }
+
+    static void releaseServer(MinecraftServer server) {
+        synchronized (STATES) {
+            STATES.remove(server);
+        }
+    }
+
     private static State state(MinecraftServer server) {
         synchronized (STATES) {
             return STATES.computeIfAbsent(server, State::load);
@@ -160,6 +179,7 @@ final class TrafficTemplateSyncServer {
         private final Map<UUID, Long> lastCatalogTick = new HashMap<>();
         private final Map<UploadKey, Long> lastDownloadTick = new HashMap<>();
         private final Map<UUID, UploadBudget> uploadBudgets = new HashMap<>();
+        private final Map<UUID, UploadBudget> downloadBudgets = new HashMap<>();
 
         private State(Path root) {
             this.root = root;
@@ -171,13 +191,19 @@ final class TrafficTemplateSyncServer {
             State state = new State(root);
             try {
                 Files.createDirectories(root);
+                int maximum = Math.min(128,
+                        MineScreenConfig.MAX_SYNCED_TRAFFIC_TEMPLATES.get());
                 try (var files = Files.list(root)) {
-                    for (Path file : files.filter(path -> path.getFileName().toString().endsWith(".json"))
-                            .limit(128).toList()) {
+                    for (Path file : files.filter(path -> Files.isRegularFile(path,
+                                    java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                                    && path.getFileName().toString().endsWith(".json"))
+                            .sorted()
+                            .limit(maximum).toList()) {
                         try {
                             String name = file.getFileName().toString();
                             String id = name.substring(0, name.length() - 5);
-                            if (!TrafficTemplateManifest.validId(id)) continue;
+                            if (!TrafficTemplateManifest.validId(id)
+                                    || Files.size(file) > TrafficTemplateManifest.MAX_BYTES) continue;
                             byte[] bytes = Files.readAllBytes(file);
                             TrafficTemplateManifest.validate(id, bytes);
                             String hash = TrafficTemplateManifest.sha256(bytes);
@@ -199,11 +225,8 @@ final class TrafficTemplateSyncServer {
             Files.createDirectories(root);
             Path target = root.resolve(id + ".json").normalize();
             if (!target.startsWith(root)) throw new IOException("Unsafe template path");
-            Path temporary = root.resolve(id + ".json.tmp").normalize();
-            Files.write(temporary, bytes);
-            atomicMove(temporary, target);
-            Files.writeString(root.resolve(id + ".owner"), owner.toString(),
-                    StandardCharsets.UTF_8);
+            AtomicFileIO.writeBytes(target, bytes, false, false);
+            AtomicFileIO.writeUtf8(root.resolve(id + ".owner"), owner.toString(), false, false);
             Entry entry = new Entry(id, hash, Arrays.copyOf(bytes, bytes.length), owner);
             entries.put(id, entry);
             return entry;
@@ -224,46 +247,54 @@ final class TrafficTemplateSyncServer {
                     || now - previous >= CATALOG_COOLDOWN_TICKS;
         }
 
-        private boolean allowDownload(ServerPlayer player, TrafficTemplateRequestPayload payload) {
+        private boolean allowDownload(ServerPlayer player, TrafficTemplateRequestPayload payload,
+                int bytes) {
             long now = player.serverLevel().getGameTime();
             UploadKey key = new UploadKey(player.getUUID(), payload.templateId(),
                     payload.sha256());
             Long previous = lastDownloadTick.put(key, now);
-            return previous == null || now < previous
-                    || now - previous >= DOWNLOAD_COOLDOWN_TICKS;
+            if (previous != null && now >= previous
+                    && now - previous < DOWNLOAD_COOLDOWN_TICKS) return false;
+            return reserveBytes(downloadBudgets, player.getUUID(), bytes,
+                    MAX_DOWNLOAD_BYTES_PER_SECOND);
         }
 
         private boolean reserveUpload(ServerPlayer player, int bytes) {
+            return reserveBytes(uploadBudgets, player.getUUID(), bytes,
+                    MAX_UPLOAD_BYTES_PER_SECOND);
+        }
+
+        private static boolean reserveBytes(Map<UUID, UploadBudget> budgets, UUID playerId,
+                int bytes, long maximum) {
             long now = System.nanoTime();
-            UploadBudget budget = uploadBudgets.computeIfAbsent(player.getUUID(),
+            UploadBudget budget = budgets.computeIfAbsent(playerId,
                     ignored -> new UploadBudget(now));
             if (now - budget.windowStartedNanos >= 1_000_000_000L) {
                 budget.windowStartedNanos = now;
                 budget.bytes = 0L;
             }
-            if (bytes < 0 || budget.bytes + bytes > MAX_UPLOAD_BYTES_PER_SECOND) {
+            if (bytes < 0 || budget.bytes + bytes > maximum) {
                 return false;
             }
             budget.bytes += bytes;
             return true;
         }
+
+        private void releasePlayer(UUID playerId) {
+            lastCatalogTick.remove(playerId);
+            uploadBudgets.remove(playerId);
+            downloadBudgets.remove(playerId);
+            lastDownloadTick.keySet().removeIf(key -> key.player.equals(playerId));
+            uploads.keySet().removeIf(key -> key.player.equals(playerId));
+        }
     }
 
     private static UUID readOwner(Path file) {
         try {
-            return Files.isRegularFile(file)
+            return Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)
                     ? UUID.fromString(Files.readString(file, StandardCharsets.UTF_8).trim()) : null;
         } catch (IOException | IllegalArgumentException ignored) {
             return null;
-        }
-    }
-
-    private static void atomicMove(Path source, Path target) throws IOException {
-        try {
-            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE);
-        } catch (AtomicMoveNotSupportedException ignored) {
-            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 

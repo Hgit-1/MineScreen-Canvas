@@ -58,12 +58,16 @@ public final class BrowserTabButton extends AbstractButton {
 
         net.minecraft.client.gui.Font font = Minecraft.getInstance().font;
         int textLeft = left + 17;
-        int textRight = Math.max(textLeft, right - 18);
-        graphics.enableScissor(textLeft, top, textRight, bottom);
-        graphics.drawString(font, getMessage(), textLeft,
-                top + (getHeight() - font.lineHeight) / 2,
+        // A scissor uses screen coordinates, not the editor's scaled panel coordinates.
+        // Fit with the active font instead, leaving the close hit area clear at any scale.
+        int available = right - 18 - textLeft;
+        String label = getMessage().getString();
+        if (font.width(label) > available) {
+            int remaining = available - font.width("…");
+            label = remaining < 0 ? "" : font.plainSubstrByWidth(label, remaining) + "…";
+        }
+        graphics.drawString(font, label, textLeft, top + (getHeight() - font.lineHeight) / 2,
                 active ? 0xFFF1F5FA : 0xFF738193, false);
-        graphics.disableScissor();
 
         if (selected || isHovered()) {
             int closeColor = mouseX >= right - 16 ? 0xFFFF7777 : 0xFFB9C5D2;

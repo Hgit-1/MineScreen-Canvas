@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 
 import org.lwjgl.PointerBuffer;
+import org.lwjgl.glfw.GLFW;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.util.tinyfd.TinyFileDialogs;
 
@@ -27,7 +28,6 @@ import dev.minescreen.client.vnc.VncRefreshRate;
 import dev.minescreen.client.web.NetworkRequestPolicy;
 import dev.minescreen.client.video.VideoSource;
 import dev.minescreen.client.web.BrowserSession;
-import dev.minescreen.client.ui.MineScreenUiRegistry;
 import dev.minescreen.client.ui.CustomUiArtwork;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
@@ -37,7 +37,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 
 /** Enlarged host console with info, content, and live mouse-enabled preview tabs. */
-public final class ComputerScreen extends ResponsiveMineScreen {
+public final class ComputerScreen extends PreviewScreen {
     private static final int[] RESOLUTIONS = {100, 75, 50, 33, 25};
     private static final int MAX_TILE_PAGE_COLUMNS = 16;
     private static final int MAX_TILE_PAGE_ROWS = 8;
@@ -52,9 +52,9 @@ public final class ComputerScreen extends ResponsiveMineScreen {
     private Button tilePageNextButton;
     private final BrowserTabButton[] browserTabs = new BrowserTabButton[6];
     private final int[] displayedTabs = {-1, -1, -1, -1, -1, -1};
-    private Button infoButton;
-    private Button contentButton;
-    private Button previewButton;
+    private MineScreenButton infoButton;
+    private MineScreenButton contentButton;
+    private MineScreenButton previewButton;
     private Button surfaceButton;
     private Button surfaceLayoutButton;
     private Button surfaceOrderPreviousButton;
@@ -69,9 +69,10 @@ public final class ComputerScreen extends ResponsiveMineScreen {
     private Button volumeUpButton;
     private Button regionSelectButton;
     private Button regionEditButton;
-    private final Button[] contentModeButtons = new Button[ScreenContentType.values().length];
+    private final MineScreenButton[] contentModeButtons = new MineScreenButton[ScreenContentType.values().length];
     private EditBox contentSourceBox;
     private EditBox contentPasswordBox;
+    private java.util.UUID passwordGroupId;
     private EditBox contentMediaIdBox;
     private Button contentApplyButton;
     private Button contentChooseButton;
@@ -79,6 +80,8 @@ public final class ComputerScreen extends ResponsiveMineScreen {
     private Button contentForwardButton;
     private Button contentReloadButton;
     private Button contentSplitButton;
+    private Button bilibiliButton;
+    private Button contentReadOnlyButton;
     private Button contentVncFpsButton;
     private Button contentVncFpsDownButton;
     private Button contentVncFpsUpButton;
@@ -100,20 +103,10 @@ public final class ComputerScreen extends ResponsiveMineScreen {
     private int contentPreviewTop;
     private int contentPreviewWidth;
     private int contentPreviewHeight;
-    private ScreenInputTarget previewTarget;
-    private int previewPointerX;
-    private int previewPointerY;
-    private int pressedPreviewButton = -1;
-    private ScreenInputTarget previewKeyboardTarget;
-    private int previewKeyboardRegionId = -1;
-    private java.util.UUID previewKeyboardGroupId;
-    private final java.util.Map<Integer, PressedPreviewKey> pressedPreviewKeys =
-            new java.util.HashMap<>();
+    private final WebAddressDraft webAddress = new WebAddressDraft();
+    private Button expandButton;
     private int selectedRegion;
     private java.util.UUID selectedSurfaceId;
-    private int observedContentWebTab = -1;
-    private String pendingContentWebAddress;
-    private long pendingContentWebAddressUntilNanos;
 
     public ComputerScreen(BlockPos computerPos, ScreenGroup group) {
         super(Component.translatable("screen.minescreen.computer.title"));
@@ -128,6 +121,7 @@ public final class ComputerScreen extends ResponsiveMineScreen {
 
     @Override
     protected void init() {
+        releasePreviewKeyboard();
         configureResponsiveLayout(772, 442);
         captureContentDraft();
         resolveHostNetwork();
@@ -187,6 +181,10 @@ public final class ComputerScreen extends ResponsiveMineScreen {
                 regionActionLabel(),
                 button -> editSelectedRegion(), panelLeft + panelWidth - 98,
                 panelTop + 68, 84, 20));
+        expandButton = addRenderableWidget(MineScreenButton.create(
+                Component.translatable("screen.minescreen.expand"),
+                button -> minecraft.setScreen(new ScreenEditorScreen(group, 0, this).expanded()),
+                panelLeft + panelWidth - 132, panelTop + 64, 118, 21).primary());
         volumeDownButton = addRenderableWidget(MineScreenButton.create(Component.literal("−"),
                 button -> adjustVolume(-0.1F), panelLeft + panelWidth - 112,
                 panelTop + 112, 42, 20));
@@ -210,6 +208,16 @@ public final class ComputerScreen extends ResponsiveMineScreen {
         previewTop = panelTop + 68;
         previewWidth = Math.max(120, panelWidth - 294);
         previewHeight = Math.max(80, panelHeight - 98);
+        if (hostNetwork == null || hostNetwork.panoramic() || hostNetwork.groups().size() == 1) {
+            ScreenGroup canvas = hostNetwork != null && hostNetwork.panoramic()
+                    ? hostNetwork.canvas() : group;
+            PreviewArea area = PreviewArea.fit(previewLeft, previewTop, previewWidth, previewHeight,
+                    canvas.canvasWidth(), canvas.canvasHeight());
+            previewLeft = area.left();
+            previewTop = area.top();
+            previewWidth = area.width();
+            previewHeight = area.height();
+        }
         updateVisibility();
     }
 
@@ -219,10 +227,17 @@ public final class ComputerScreen extends ResponsiveMineScreen {
      * and buttons all participate in the same GUI pass and coordinate layer.
      */
     private void createContentControls() {
-        if (contentDraft == null || !group.groupId().equals(contentDraftGroupId)) {
+        boolean sameGroup = group.groupId().equals(contentDraftGroupId);
+        String password = group.groupId().equals(passwordGroupId) && contentPasswordBox != null
+                ? contentPasswordBox.getValue()
+                : VncCredentialStore.get(group.groupId()).password();
+        if (contentDraft == null || !sameGroup) {
+            contentStatus = Component.empty();
             contentDraft = ScreenContentManager.profile(group.groupId()).copy();
             contentDraft.normalizeSources();
             contentDraftGroupId = group.groupId();
+            webAddress.sync(contentDraft.webSource);
+            webAddress.detach();
         }
         int left = panelLeft + 146;
         int available = panelWidth - 160;
@@ -243,13 +258,14 @@ public final class ComputerScreen extends ResponsiveMineScreen {
                 Component.translatable("screen.minescreen.source"));
         contentSourceBox.setMaxLength(VideoSource.MAX_INPUT_LENGTH);
         contentSourceBox.setValue(contentDraft.sourceFor(contentDraft.contentType));
+        updateSourceHint();
         addRenderableWidget(contentSourceBox);
 
         contentPasswordBox = new MineScreenEditBox(font, left, panelTop + 158,
                 Math.min(164, formWidth), 20,
-                Component.translatable("screen.minescreen.vnc_password"));
-        contentPasswordBox.setMaxLength(256);
-        contentPasswordBox.setValue(VncCredentialStore.get(group.groupId()).password());
+                Component.translatable("screen.minescreen.vnc_password")).maskPassword();
+        contentPasswordBox.setValue(password);
+        passwordGroupId = group.groupId();
         addRenderableWidget(contentPasswordBox);
 
         contentMediaIdBox = new MineScreenEditBox(font, left, panelTop + 158,
@@ -273,6 +289,13 @@ public final class ComputerScreen extends ResponsiveMineScreen {
                 left + 152, panelTop + 145, 70, 20));
         contentSplitButton = addRenderableWidget(MineScreenButton.create(contentSplitLabel(),
                 button -> cycleContentSplit(), left, panelTop + 171, formWidth, 20));
+        contentReadOnlyButton = addRenderableWidget(MineScreenButton.create(
+                contentReadOnlyLabel(), button -> {
+                    contentDraft.vncReadOnly = !contentDraft.vncReadOnly;
+                    button.setMessage(contentReadOnlyLabel());
+                    contentStatus = Component.translatable("screen.minescreen.status.mode_changed");
+                    contentStatusColor = 0xFF8FCBFF;
+                }, left + 170, panelTop + 158, formWidth - 170, 20));
         int vncFpsTop = panelTop + 184;
         int vncFpsStepWidth = 28;
         int vncFpsGap = 4;
@@ -296,11 +319,27 @@ public final class ComputerScreen extends ResponsiveMineScreen {
                 formWidth - videoControlWidth - videoControlGap, 20));
         contentApplyButton = addRenderableWidget(MineScreenButton.create(
                 contentApplyLabel(), button -> applyContentDraft(),
-                left, panelTop + 210, 132, 20));
+                left, panelTop + 210, 132, 20).primary());
+        bilibiliButton = addRenderableWidget(MineScreenButton.create(
+                Component.translatable("screen.minescreen.bili.title"), b -> {
+                    var target = group.groupId();
+                    minecraft.setScreen(new BilibiliLiveScreen(this, contentSourceBox.getValue(), url -> {
+                        if (!target.equals(group.groupId()) || contentDraft.contentType != ScreenContentType.WEB) return;
+                        contentSourceBox.setValue(url);
+                        applyContentDraft();
+                    }));
+                }, left + 138, panelTop + 210, formWidth - 138, 20));
         contentPreviewLeft = left + formWidth + 14;
         contentPreviewTop = panelTop + 70;
         contentPreviewWidth = Math.max(96, available - formWidth - 14);
         contentPreviewHeight = Math.min(210, Math.max(96, panelHeight - 150));
+        ScreenGroup canvas = hostNetwork != null && hostNetwork.panoramic() ? hostNetwork.canvas() : group;
+        PreviewArea area = PreviewArea.fit(contentPreviewLeft, contentPreviewTop, contentPreviewWidth,
+                contentPreviewHeight, canvas.canvasWidth(), canvas.canvasHeight());
+        contentPreviewLeft = area.left();
+        contentPreviewTop = area.top();
+        contentPreviewWidth = area.width();
+        contentPreviewHeight = area.height();
         updateContentControlVisibility();
     }
 
@@ -338,16 +377,9 @@ public final class ComputerScreen extends ResponsiveMineScreen {
             rebuildWidgets();
             return;
         }
+        expandButton.active = expandButton.visible && ScreenPowerManager.isPowered(group);
         updateBrowserTabs();
         updateContentControlVisibility();
-        if (previewKeyboardTarget != null) {
-            ScreenContentSession current = previewKeyboardGroupId == null ? null
-                    : ScreenContentManager.session(previewKeyboardGroupId,
-                    previewKeyboardRegionId);
-            if (tab != HostTab.PREVIEW || current != previewKeyboardTarget) {
-                releasePreviewKeyboard();
-            }
-        }
     }
 
     @Override
@@ -380,7 +412,7 @@ public final class ComputerScreen extends ResponsiveMineScreen {
         keepHostNetworkAlive();
         if (tab == HostTab.PREVIEW) {
             graphics.fill(previewLeft - 2, previewTop - 2, previewLeft + previewWidth + 2,
-                    previewTop + previewHeight + 2, 0xFF455267);
+                    previewTop + previewHeight + 2, previewFocused() ? 0xFFFFD43B : 0xFF455267);
             drawHostPreview(graphics, previewLeft, previewTop, previewWidth, previewHeight);
             ClientScreenProfile profile = ScreenContentManager.profile(group.groupId());
             graphics.drawString(font, Component.translatable("screen.minescreen.computer.volume",
@@ -388,11 +420,11 @@ public final class ComputerScreen extends ResponsiveMineScreen {
                     panelTop + 92, 0xFFD9E4F0, false);
             graphics.drawWordWrap(font, Component.translatable("screen.minescreen.computer.mouse_help"),
                     panelLeft + panelWidth - 132, panelTop + 145, 118, 0xFF96A9BF);
-            graphics.drawWordWrap(font, Component.translatable(previewKeyboardTarget == null
+            graphics.drawWordWrap(font, Component.translatable(!previewFocused()
                             ? "screen.minescreen.computer.keyboard_idle"
                             : "screen.minescreen.computer.keyboard_active"),
                     panelLeft + panelWidth - 132, panelTop + 194, 118,
-                    previewKeyboardTarget == null ? 0xFF96A9BF : 0xFFFFD43B);
+                    !previewFocused() ? 0xFF96A9BF : 0xFFFFD43B);
         } else if (tab == HostTab.INFO) {
             ScreenGroup displayGroup = hostNetwork != null && hostNetwork.panoramic()
                     ? hostNetwork.canvas() : group;
@@ -454,12 +486,17 @@ public final class ComputerScreen extends ResponsiveMineScreen {
                         panelLeft + 146, panelTop + 147, 0xFFB9C8D8, false);
             }
             if (!contentStatus.getString().isBlank()) {
-                graphics.drawString(font, contentStatus, panelLeft + 286,
-                        panelTop + 211, contentStatusColor, false);
+                graphics.drawWordWrap(font, contentStatus, panelLeft + 146,
+                        panelTop + 236, contentSourceBox.getWidth(), contentStatusColor);
             }
-            graphics.drawWordWrap(font, Component.translatable("screen.minescreen.computer.content_help"),
-                    panelLeft + 146, panelTop + 242,
-                    Math.max(200, contentPreviewLeft - panelLeft - 160), 0xFF96A9BF);
+            Component help = Component.translatable(switch (contentDraft.contentType) {
+                case WEB -> "screen.minescreen.computer.content_help";
+                case VIDEO -> "screen.minescreen.computer.video_help";
+                case VNC -> "screen.minescreen.computer.vnc_help";
+                case IDLE -> "screen.minescreen.help.idle";
+            });
+            graphics.drawWordWrap(font, help, panelLeft + 146, panelTop + 268,
+                    contentSourceBox.getWidth(), 0xFF96A9BF);
         }
         // Draw after opaque previews/content but before the widget pass. The alpha-cropped art is
         // placed in the lower-right reserve area, so it remains visible instead of being covered
@@ -480,138 +517,28 @@ public final class ComputerScreen extends ResponsiveMineScreen {
     }
 
     @Override
-    public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        double logicalX = logicalMouseX(mouseX);
-        double logicalY = logicalMouseY(mouseY);
-        if (tab == HostTab.PREVIEW && insidePreview(logicalX, logicalY)) {
-            PreviewPointer pointer = previewPointer(logicalX, logicalY);
-            if (pointer != null) {
-                focusPreviewKeyboard(pointer.target(), pointer.groupId(), pointer.regionId());
-                pointer.target().mouseMove(pointer.x(), pointer.y());
-                pointer.target().mousePress(pointer.x(), pointer.y(), button);
-                previewTarget = pointer.target();
-                previewPointerX = pointer.x();
-                previewPointerY = pointer.y();
-                pressedPreviewButton = button;
-                return true;
-            }
-        } else if (previewKeyboardTarget != null) {
-            releasePreviewKeyboard();
-        }
-        return super.mouseClicked(mouseX, mouseY, button);
-    }
-
-    @Override
-    public boolean mouseReleased(double mouseX, double mouseY, int button) {
-        double logicalX = logicalMouseX(mouseX);
-        double logicalY = logicalMouseY(mouseY);
-        if (previewTarget != null && pressedPreviewButton == button) {
-            PreviewPointer pointer = previewPointer(logicalX, logicalY);
-            int x = pointer != null && pointer.target() == previewTarget
-                    ? pointer.x() : previewPointerX;
-            int y = pointer != null && pointer.target() == previewTarget
-                    ? pointer.y() : previewPointerY;
-            previewTarget.mouseRelease(x, y, button);
-            previewTarget = null;
-            pressedPreviewButton = -1;
-            return true;
-        }
-        return super.mouseReleased(mouseX, mouseY, button);
-    }
-
-    @Override
-    public boolean mouseScrolled(double mouseX, double mouseY, double deltaX, double deltaY) {
-        double logicalX = logicalMouseX(mouseX);
-        double logicalY = logicalMouseY(mouseY);
-        if (tab == HostTab.PREVIEW && insidePreview(logicalX, logicalY)) {
-            PreviewPointer pointer = previewPointer(logicalX, logicalY);
-            if (pointer != null) {
-                pointer.target().mouseWheel(pointer.x(), pointer.y(), deltaY, 0);
-                return true;
-            }
-        }
-        return super.mouseScrolled(mouseX, mouseY, deltaX, deltaY);
-    }
-
-    @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        if (tab == HostTab.PREVIEW && previewKeyboardTarget != null) {
-            if (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE) {
-                releasePreviewKeyboard();
+        if (tab == HostTab.CONTENT && !previewFocused()) {
+            if (hasControlDown() && keyCode == GLFW.GLFW_KEY_L
+                    && contentSourceBox.visible) {
+                selectField(contentSourceBox);
                 return true;
             }
-            previewKeyboardTarget.keyPress(keyCode, scanCode, modifiers);
-            pressedPreviewKeys.putIfAbsent(keyCode,
-                    new PressedPreviewKey(scanCode, modifiers));
-            return true;
-        }
-        if (tab == HostTab.CONTENT && keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER
-                && contentSourceBox != null && contentSourceBox.isFocused()) {
-            applyContentDraft();
-            return true;
+            boolean enter = keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER;
+            if ((hasControlDown() && keyCode == GLFW.GLFW_KEY_S)
+                    || (enter && getFocused() instanceof EditBox)) {
+                applyContentDraft();
+                return true;
+            }
         }
         return super.keyPressed(keyCode, scanCode, modifiers);
-    }
-
-    @Override
-    public boolean keyReleased(int keyCode, int scanCode, int modifiers) {
-        if (previewKeyboardTarget != null) {
-            previewKeyboardTarget.keyRelease(keyCode, scanCode, modifiers);
-            pressedPreviewKeys.remove(keyCode);
-            return true;
-        }
-        return super.keyReleased(keyCode, scanCode, modifiers);
-    }
-
-    @Override
-    public boolean charTyped(char character, int modifiers) {
-        if (tab == HostTab.PREVIEW && previewKeyboardTarget != null) {
-            previewKeyboardTarget.keyTyped(character, modifiers);
-            return true;
-        }
-        return super.charTyped(character, modifiers);
-    }
-
-    /** Called by the KeyboardHandler HEAD mixin so game/mod hotkeys never see host input. */
-    boolean interceptBuiltInKeyboardKey(int keyCode, int scanCode, int action, int modifiers) {
-        if (tab != HostTab.PREVIEW || previewKeyboardTarget == null) {
-            return false;
-        }
-        if (action == org.lwjgl.glfw.GLFW.GLFW_RELEASE) {
-            return keyReleased(keyCode, scanCode, modifiers);
-        }
-        if (action == org.lwjgl.glfw.GLFW.GLFW_PRESS
-                || action == org.lwjgl.glfw.GLFW.GLFW_REPEAT) {
-            return keyPressed(keyCode, scanCode, modifiers);
-        }
-        return true;
-    }
-
-    /** Unicode companion to {@link #interceptBuiltInKeyboardKey}; handles surrogate pairs. */
-    boolean interceptBuiltInKeyboardChar(int codePoint, int modifiers) {
-        if (tab != HostTab.PREVIEW || previewKeyboardTarget == null
-                || !Character.isValidCodePoint(codePoint)) {
-            return false;
-        }
-        for (char character : Character.toChars(codePoint)) {
-            charTyped(character, modifiers);
-        }
-        return true;
-    }
-
-    @Override
-    public void removed() {
-        if (previewTarget != null && pressedPreviewButton >= 0) {
-            previewTarget.mouseRelease(0, 0, pressedPreviewButton);
-        }
-        releasePreviewKeyboard();
-        super.removed();
     }
 
     private void selectTab(HostTab next) {
         if (next != HostTab.PREVIEW) {
             releasePreviewKeyboard();
         }
+        setFocused(null);
         tab = next;
         updateVisibility();
     }
@@ -620,6 +547,9 @@ public final class ComputerScreen extends ResponsiveMineScreen {
         if (infoButton == null) {
             return;
         }
+        infoButton.setSelected(tab == HostTab.INFO);
+        contentButton.setSelected(tab == HostTab.CONTENT);
+        previewButton.setSelected(tab == HostTab.PREVIEW);
         infoButton.active = tab != HostTab.INFO;
         contentButton.active = tab != HostTab.CONTENT;
         previewButton.active = tab != HostTab.PREVIEW;
@@ -640,6 +570,8 @@ public final class ComputerScreen extends ResponsiveMineScreen {
         resolutionButton.visible = resolutionButton.active = tab == HostTab.INFO;
         regionSelectButton.visible = regionSelectButton.active = tab == HostTab.INFO && !joined;
         regionEditButton.visible = regionEditButton.active = tab == HostTab.INFO;
+        expandButton.visible = tab == HostTab.PREVIEW;
+        expandButton.active = expandButton.visible && ScreenPowerManager.isPowered(group);
         volumeDownButton.visible = volumeDownButton.active = tab == HostTab.PREVIEW;
         volumeUpButton.visible = volumeUpButton.active = tab == HostTab.PREVIEW;
         tileButtons.keySet().forEach(button ->
@@ -662,12 +594,22 @@ public final class ComputerScreen extends ResponsiveMineScreen {
         updateBrowserTabs();
     }
 
+    private void updateSourceHint() {
+        contentSourceBox.setHint(contentDraft.contentType == ScreenContentType.IDLE ? null
+                : Component.translatable("screen.minescreen.hint."
+                        + contentDraft.contentType.name().toLowerCase(java.util.Locale.ROOT)));
+    }
+
     private void selectContentMode(ScreenContentType mode) {
         contentDraft.switchContentType(mode, contentSourceBox.getValue());
         contentSourceBox.setValue(contentDraft.sourceFor(mode));
+        updateSourceHint();
+        updateContentControlVisibility();
+        if (mode != ScreenContentType.IDLE) {
+            selectField(contentSourceBox);
+        }
         contentStatus = Component.translatable("screen.minescreen.status.mode_changed");
         contentStatusColor = 0xFF8FCBFF;
-        updateContentControlVisibility();
     }
 
     private void updateContentControlVisibility() {
@@ -680,12 +622,12 @@ public final class ComputerScreen extends ResponsiveMineScreen {
         boolean web = contentDraft.contentType == ScreenContentType.WEB;
         boolean vnc = contentDraft.contentType == ScreenContentType.VNC;
         for (int i = 0; i < contentModeButtons.length; i++) {
-            Button button = contentModeButtons[i];
+            MineScreenButton button = contentModeButtons[i];
+            button.setSelected(ScreenContentType.values()[i] == contentDraft.contentType);
             button.visible = content;
             button.active = content && ScreenContentType.values()[i] != contentDraft.contentType;
         }
         contentSourceBox.visible = content && !idle;
-        contentSourceBox.setMaxLength(VideoSource.MAX_INPUT_LENGTH);
         contentSourceBox.setEditable(content && !idle);
         contentPasswordBox.visible = content && vnc;
         contentPasswordBox.setEditable(content && vnc);
@@ -694,8 +636,10 @@ public final class ComputerScreen extends ResponsiveMineScreen {
         contentChooseButton.visible = contentChooseButton.active = content && video;
         contentBackButton.visible = content && web;
         contentForwardButton.visible = content && web;
-        contentReloadButton.visible = contentReloadButton.active = content && web;
+        contentReloadButton.visible = content && web;
         contentSplitButton.visible = contentSplitButton.active = content && web;
+        bilibiliButton.visible = bilibiliButton.active = content && web;
+        contentReadOnlyButton.visible = contentReadOnlyButton.active = content && vnc;
         contentVncFpsButton.visible = contentVncFpsButton.active = content && vnc;
         contentVncFpsDownButton.visible = contentVncFpsDownButton.active = content && vnc;
         contentVncFpsUpButton.visible = contentVncFpsUpButton.active = content && vnc;
@@ -706,8 +650,14 @@ public final class ComputerScreen extends ResponsiveMineScreen {
         contentApplyButton.visible = contentApplyButton.active = content;
         contentApplyButton.setMessage(contentApplyLabel());
         BrowserSession browser = browserSession();
+        contentReloadButton.active = content && web && browser != null;
         contentBackButton.active = content && web && browser != null && browser.canGoBack();
         contentForwardButton.active = content && web && browser != null && browser.canGoForward();
+    }
+
+    private Component contentReadOnlyLabel() {
+        return Component.translatable(contentDraft.vncReadOnly
+                ? "screen.minescreen.vnc.read_only" : "screen.minescreen.vnc.control");
     }
 
     private Component contentSourceLabel() {
@@ -728,10 +678,7 @@ public final class ComputerScreen extends ResponsiveMineScreen {
     private void toggleContentVideoPaused() {
         contentDraft.paused = !contentDraft.paused;
         contentVideoPlayButton.setMessage(contentVideoPlayLabel());
-        ScreenContentSession session = ScreenContentManager.session(group.groupId());
-        if (session != null && session.type() == ScreenContentType.VIDEO) {
-            session.setPaused(contentDraft.paused);
-        }
+        ScreenContentManager.pauseVideo(group.groupId(), 0, contentDraft.paused);
         contentStatus = Component.translatable("screen.minescreen.status.video_state_changed");
         contentStatusColor = 0xFF8FCBFF;
     }
@@ -813,6 +760,7 @@ public final class ComputerScreen extends ResponsiveMineScreen {
             contentError("screen.minescreen.error.browser_not_running");
             return;
         }
+        webAddress.sync(contentSourceBox.getValue());
         if (operation < 0) {
             browser.goBack();
         } else if (operation > 0) {
@@ -851,7 +799,7 @@ public final class ComputerScreen extends ResponsiveMineScreen {
     }
 
     private Component contentVncFpsLabel() {
-        int fps = contentDraft == null ? dev.minescreen.MineScreenConfig.VNC_MAX_FPS.get()
+        int fps = contentDraft == null ? MineScreenConfig.VNC_MAX_FPS.get()
                 : VncRefreshRate.resolve(contentDraft);
         return Component.translatable(contentDraft == null || contentDraft.vncFps <= 0
                 ? "screen.minescreen.vnc.fps_default" : "screen.minescreen.vnc.fps", fps);
@@ -882,11 +830,11 @@ public final class ComputerScreen extends ResponsiveMineScreen {
                     contentSourceBox.setValue(contentDraft.sourceFor(ScreenContentType.WEB));
                     return;
                 }
-                source = normalizeWebUrl(source);
+                source = WebAddressDraft.normalize(source);
                 contentSourceBox.setValue(source);
                 try {
                     URI uri = URI.create(source);
-                    if (uri.getScheme() == null || uri.getHost() == null) {
+                    if (!source.equals("about:blank") && (uri.getScheme() == null || uri.getHost() == null)) {
                         contentError("screen.minescreen.error.web_format");
                         return;
                     }
@@ -894,7 +842,7 @@ public final class ComputerScreen extends ResponsiveMineScreen {
                     contentError("screen.minescreen.error.web_format");
                     return;
                 }
-                if (!NetworkRequestPolicy.isAllowed(source)) {
+                if (!NetworkRequestPolicy.isWebAllowed(source)) {
                     contentError("screen.minescreen.error.web_blocked");
                     return;
                 }
@@ -904,6 +852,10 @@ public final class ComputerScreen extends ResponsiveMineScreen {
                     String previousActive = browser.restorableActiveUrl();
                     boolean navigated = openNewTab ? browser.openTab(source, true)
                             : browser.navigate(source);
+                    if (!navigated && openNewTab) {
+                        contentError("screen.minescreen.open_failed");
+                        return;
+                    }
                     if (navigated) {
                         reusedBrowser = true;
                         java.util.LinkedHashSet<String> background = new java.util.LinkedHashSet<>();
@@ -918,9 +870,7 @@ public final class ComputerScreen extends ResponsiveMineScreen {
                             }
                         }
                         contentDraft.webTabs = new java.util.ArrayList<>(background);
-                        pendingContentWebAddress = source;
-                        pendingContentWebAddressUntilNanos = System.nanoTime()
-                                + java.util.concurrent.TimeUnit.SECONDS.toNanos(3L);
+                        webAddress.navigating(source, System.nanoTime());
                     }
                 }
             }
@@ -939,7 +889,19 @@ public final class ComputerScreen extends ResponsiveMineScreen {
                         new VncCredentialStore.Credential("", contentPasswordBox.getValue()));
             }
         }
+        if (!reusedBrowser && contentDraft.contentType == ScreenContentType.WEB) {
+            webAddress.sync(source);
+        }
+        if (contentDraft.contentType == ScreenContentType.VIDEO) {
+            ScreenContentSession session = ScreenContentManager.session(group.groupId());
+            if (!source.equals(ScreenContentManager.profile(group.groupId()).videoSource)) {
+                contentDraft.positionMs = 0;
+            } else if (session != null && session.type() == ScreenContentType.VIDEO) {
+                contentDraft.positionMs = session.positionMs();
+            }
+        }
         contentDraft.setSourceFor(contentDraft.contentType, source);
+        setFocused(null);
         if (reusedBrowser) {
             // Address changes and Shift+Save tab creation are in-place browser operations. Saving
             // local metadata must not close Chromium and throw away the remaining tab set.
@@ -949,7 +911,7 @@ public final class ComputerScreen extends ResponsiveMineScreen {
             ScreenContentManager.sourceFor(group);
         }
         contentStatus = Component.translatable(contentDraft.contentType == ScreenContentType.WEB
-                ? "screen.minescreen.status.web_loaded" : "screen.minescreen.save");
+                ? "screen.minescreen.status.web_loaded" : "screen.minescreen.applied");
         contentStatusColor = 0xFF91E5A4;
         updateBrowserTabs();
         updateContentControlVisibility();
@@ -970,11 +932,6 @@ public final class ComputerScreen extends ResponsiveMineScreen {
             case BLOCKED_URL -> "screen.minescreen.error.video_blocked";
             case UNSUPPORTED_SCHEME -> "screen.minescreen.error.video_scheme";
         };
-    }
-
-    private static String normalizeWebUrl(String value) {
-        String trimmed = value.trim();
-        return trimmed.contains("://") ? trimmed : "https://" + trimmed;
     }
 
     private void resolveHostNetwork() {
@@ -1102,7 +1059,7 @@ public final class ComputerScreen extends ResponsiveMineScreen {
         }
         return Component.translatable("screen.minescreen.computer.surface_detailed",
                 index + 1, hostNetwork.groups().size(),
-                Component.translatable("direction.minecraft." + displayed.facing().getName()),
+                Component.translatable("screen.minescreen.direction." + displayed.facing().getName()),
                 displayed.columns(), displayed.rows());
     }
 
@@ -1410,7 +1367,7 @@ public final class ComputerScreen extends ResponsiveMineScreen {
 
     private void cycleResolution() {
         ClientScreenProfile profile = ScreenContentManager.profile(group.groupId()).copy();
-        int current = ScreenResolution.percent(profile);
+        int current = ScreenResolution.percent(group, profile);
         int next = RESOLUTIONS[0];
         for (int i = 0; i < RESOLUTIONS.length; i++) {
             if (RESOLUTIONS[i] == current) {
@@ -1426,7 +1383,7 @@ public final class ComputerScreen extends ResponsiveMineScreen {
     private Component resolutionLabel() {
         ClientScreenProfile profile = ScreenContentManager.profile(group.groupId());
         int[] dimensions = ScreenResolution.dimensions(group, profile);
-        return Component.translatable("screen.minescreen.resolution", ScreenResolution.percent(profile),
+        return Component.translatable("screen.minescreen.resolution", ScreenResolution.percent(group, profile),
                 dimensions[0], dimensions[1]);
     }
 
@@ -1442,10 +1399,11 @@ public final class ComputerScreen extends ResponsiveMineScreen {
     private void updateBrowserTabs() {
         java.util.Arrays.fill(displayedTabs, -1);
         BrowserSession browser = browserSession();
-        boolean visible = tab == HostTab.CONTENT && browser != null;
+        boolean visible = tab == HostTab.CONTENT && browser != null
+                && contentDraft.contentType == ScreenContentType.WEB;
         List<BrowserSession.TabInfo> tabs = browser == null ? List.of() : browser.tabs();
-        int start = browser == null ? 0 : Math.max(0, Math.min(browser.activeTabIndex(),
-                Math.max(0, tabs.size() - browserTabs.length)));
+        int start = browser == null ? 0 : WebAddressDraft.firstVisible(
+                browser.activeTabIndex(), tabs.size(), browserTabs.length);
         for (int slot = 0; slot < browserTabs.length; slot++) {
             BrowserTabButton button = browserTabs[slot];
             int index = start + slot;
@@ -1474,8 +1432,7 @@ public final class ComputerScreen extends ResponsiveMineScreen {
         } else {
             browser.activateTab(index);
         }
-        pendingContentWebAddress = null;
-        ScreenContentManager.saveBrowserState(group.groupId(), selectedRegion, browser);
+        ScreenContentManager.saveBrowserState(group.groupId(), 0, browser);
         syncContentWebAddress(browser, true);
         updateBrowserTabs();
     }
@@ -1487,8 +1444,7 @@ public final class ComputerScreen extends ResponsiveMineScreen {
             return;
         }
         browser.closeTab(index);
-        pendingContentWebAddress = null;
-        ScreenContentManager.saveBrowserState(group.groupId(), selectedRegion, browser);
+        ScreenContentManager.saveBrowserState(group.groupId(), 0, browser);
         syncContentWebAddress(browser, true);
         updateBrowserTabs();
     }
@@ -1496,34 +1452,22 @@ public final class ComputerScreen extends ResponsiveMineScreen {
     private void syncContentWebAddress(BrowserSession browser, boolean force) {
         if (browser == null || contentDraft == null
                 || contentDraft.contentType != ScreenContentType.WEB || contentSourceBox == null) {
-            observedContentWebTab = -1;
+            webAddress.detach();
             return;
         }
         int active = browser.activeTabIndex();
-        boolean tabChanged = active != observedContentWebTab;
-        if (!force && !tabChanged && contentSourceBox.isFocused()) {
-            return;
-        }
+        boolean tabChanged = active != webAddress.tab();
         String url = browser.currentUrl();
-        if (url == null || url.isBlank() || url.equalsIgnoreCase("about:blank")) {
+        if (!webAddress.accept(contentSourceBox.getValue(), contentSourceBox.isFocused(), force,
+                url, active, System.nanoTime())) {
             return;
         }
-        if (pendingContentWebAddress != null) {
-            if (url.equals(pendingContentWebAddress)) {
-                pendingContentWebAddress = null;
-            } else if (!tabChanged && System.nanoTime() < pendingContentWebAddressUntilNanos) {
-                return;
-            } else {
-                pendingContentWebAddress = null;
-            }
-        }
-        observedContentWebTab = active;
         if (!url.equals(contentSourceBox.getValue())) {
             contentSourceBox.setValue(url);
         }
         contentDraft.setSourceFor(ScreenContentType.WEB, url);
         if (tabChanged) {
-            ScreenContentManager.saveBrowserState(group.groupId(), selectedRegion, browser);
+            ScreenContentManager.saveBrowserState(group.groupId(), 0, browser);
         }
     }
 
@@ -1533,11 +1477,18 @@ public final class ComputerScreen extends ResponsiveMineScreen {
         }
         ScreenContentManager.sourceFor(group);
         return ScreenContentManager.session(group.groupId()) instanceof BrowserSession browser
-                ? browser : null;
+                && browser.type() == ScreenContentType.WEB ? browser : null;
     }
 
-    private PreviewPointer previewPointer(double mouseX, double mouseY) {
+    @Override
+    protected PreviewInput.Pointer previewPointer(double mouseX, double mouseY) {
+        if (tab != HostTab.PREVIEW || !insidePreview(mouseX, mouseY)) {
+            return null;
+        }
         if (hostNetwork != null && hostNetwork.panoramic()) {
+            if (!ScreenPowerManager.isPowered(hostNetwork.rootGroup())) {
+                return null;
+            }
             ClientScreenProfile root = ScreenContentManager.profile(hostNetwork.rootGroupId());
             if (root.contentType != ScreenContentType.WEB
                     && (root.contentType != ScreenContentType.VNC || root.vncReadOnly)) {
@@ -1552,7 +1503,7 @@ public final class ComputerScreen extends ResponsiveMineScreen {
                     (mouseX - previewLeft) / Math.max(1.0D, previewWidth)));
             double v = Math.max(0.0D, Math.min(0.999999D,
                     (mouseY - previewTop) / Math.max(1.0D, previewHeight)));
-            return new PreviewPointer(hostNetwork.rootGroupId(), 0, target,
+            return new PreviewInput.Pointer(hostNetwork.rootGroupId(), 0, target,
                     clamp((int) Math.floor(u * target.inputWidth()), target.inputWidth()),
                     clamp((int) Math.floor(v * target.inputHeight()), target.inputHeight()));
         }
@@ -1570,8 +1521,11 @@ public final class ComputerScreen extends ResponsiveMineScreen {
                 previewWidth, previewHeight);
     }
 
-    private PreviewPointer previewPointer(ScreenGroup targetGroup, double mouseX, double mouseY,
+    private PreviewInput.Pointer previewPointer(ScreenGroup targetGroup, double mouseX, double mouseY,
             int areaLeft, int areaTop, int areaWidth, int areaHeight) {
+        if (!ScreenPowerManager.isPowered(targetGroup)) {
+            return null;
+        }
         double globalU = Math.max(0.0D, Math.min(0.999999D,
                 (mouseX - areaLeft) / Math.max(1.0D, areaWidth)));
         double globalV = Math.max(0.0D, Math.min(0.999999D,
@@ -1587,7 +1541,7 @@ public final class ComputerScreen extends ResponsiveMineScreen {
                     instanceof ScreenInputTarget target)) {
                 return null;
             }
-            return new PreviewPointer(targetGroup.groupId(), 0, target,
+            return new PreviewInput.Pointer(targetGroup.groupId(), 0, target,
                     clamp((int) Math.floor(globalU * target.inputWidth()), target.inputWidth()),
                     clamp((int) Math.floor(globalV * target.inputHeight()), target.inputHeight()));
         }
@@ -1621,37 +1575,16 @@ public final class ComputerScreen extends ResponsiveMineScreen {
         double localV = 1.0D - (vertical - canvas.minRow()) / canvas.rows();
         int x = clamp((int) Math.floor(localU * target.inputWidth()), target.inputWidth());
         int y = clamp((int) Math.floor(localV * target.inputHeight()), target.inputHeight());
-        return new PreviewPointer(targetGroup.groupId(), regionId, target, x, y);
+        return new PreviewInput.Pointer(targetGroup.groupId(), regionId, target, x, y);
     }
 
-    private void focusPreviewKeyboard(ScreenInputTarget target, java.util.UUID groupId, int regionId) {
-        if (previewKeyboardTarget == target && previewKeyboardRegionId == regionId
-                && java.util.Objects.equals(previewKeyboardGroupId, groupId)) {
-            return;
+    @Override
+    protected boolean previewAvailable(PreviewInput.Pointer pointer) {
+        if (tab != HostTab.PREVIEW || hostNetwork == null) {
+            return false;
         }
-        releasePreviewKeyboard();
-        previewKeyboardTarget = target;
-        previewKeyboardGroupId = groupId;
-        previewKeyboardRegionId = regionId;
-        target.focus(true);
-    }
-
-    private void releasePreviewKeyboard() {
-        ScreenInputTarget target = previewKeyboardTarget;
-        if (target == null) {
-            pressedPreviewKeys.clear();
-            return;
-        }
-        for (java.util.Map.Entry<Integer, PressedPreviewKey> entry
-                : java.util.List.copyOf(pressedPreviewKeys.entrySet())) {
-            PressedPreviewKey key = entry.getValue();
-            target.keyRelease(entry.getKey(), key.scanCode(), key.modifiers());
-        }
-        pressedPreviewKeys.clear();
-        target.focus(false);
-        previewKeyboardTarget = null;
-        previewKeyboardGroupId = null;
-        previewKeyboardRegionId = -1;
+        return hostNetwork.groups().stream().anyMatch(member ->
+                member.groupId().equals(pointer.groupId()) && ScreenPowerManager.isPowered(member));
     }
 
     private boolean insidePreview(double mouseX, double mouseY) {
@@ -1671,13 +1604,6 @@ public final class ComputerScreen extends ResponsiveMineScreen {
         INFO,
         CONTENT,
         PREVIEW
-    }
-
-    private record PressedPreviewKey(int scanCode, int modifiers) {
-    }
-
-    private record PreviewPointer(java.util.UUID groupId, int regionId,
-            ScreenInputTarget target, int x, int y) {
     }
 
     private record PreviewCell(ScreenGroup group, int left, int top, int right, int bottom) {

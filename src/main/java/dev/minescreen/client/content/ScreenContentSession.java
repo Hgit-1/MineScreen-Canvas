@@ -35,6 +35,11 @@ public interface ScreenContentSession extends AutoCloseable {
     default void setVolume(float volume) {
     }
 
+    /** Sampled current-content vanilla light, or -1 while no pixel sample is available. */
+    default int currentLightLevel() {
+        return -1;
+    }
+
     /** Non-null only when a backend could not open its source; used by the local editor. */
     default String errorMessage() {
         return null;

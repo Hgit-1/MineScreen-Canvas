@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import dev.minescreen.CarriageStopWindow;
 import dev.minescreen.MineScreen;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
@@ -17,7 +18,7 @@ public record CarriageStatusPayload(UUID trainId, String turnaroundStation, Stri
         List<String> upcomingStops, long etaTicks, double distance, Phase phase,
         long dwellTicks, boolean schedulePresent, long serverGameTime)
         implements CustomPacketPayload {
-    private static final int MAX_UPCOMING_STOPS = 32;
+    private static final int MAX_UPCOMING_STOPS = CarriageStopWindow.LIMIT;
     public static final Type<CarriageStatusPayload> TYPE = new Type<>(
             ResourceLocation.fromNamespaceAndPath(MineScreen.MOD_ID, "carriage_status"));
     public static final StreamCodec<RegistryFriendlyByteBuf, CarriageStatusPayload> STREAM_CODEC =

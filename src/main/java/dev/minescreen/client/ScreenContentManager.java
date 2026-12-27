@@ -24,6 +24,7 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.event.GameShuttingDownEvent;
 
 /** Owns one content session per logical group and migrates local profiles across topology changes. */
 @EventBusSubscriber(modid = MineScreen.MOD_ID, value = Dist.CLIENT)
@@ -44,9 +45,17 @@ public final class ScreenContentManager {
     }
 
     @SubscribeEvent
+    public static void onShutdown(GameShuttingDownEvent event) {
+        // Quitting directly from a world skips the next level-null tick. Stop owned browser
+        // processes before the client exits instead of leaving them rendering in the background.
+        closeAll();
+    }
+
+    @SubscribeEvent
     public static void onClientTick(ClientTickEvent.Post event) {
         AsyncContentSession.beginClientTick();
         if (Minecraft.getInstance().level == null) {
+            ScreenLightReporter.reset();
             closeAll();
             GROUPS.clear();
             MOVING_GROUPS.clear();
@@ -125,6 +134,30 @@ public final class ScreenContentManager {
         }
         DETACHED_GROUPS.entrySet().removeIf(entry ->
                 now - entry.getValue().lastSeenNanos() > MOVING_GROUP_TTL_NANOS);
+        ScreenLightReporter.tick(Minecraft.getInstance().level);
+    }
+
+    /** Maximum sampled light across this physical group's content canvases. */
+    static int currentScreenLight(ScreenGroup group) {
+        int sampled = -1;
+        sampled = Math.max(sampled, sessionLight(SESSIONS.get(group.groupId())));
+        for (Map.Entry<RegionSessionKey, ScreenContentSession> entry : REGION_SESSIONS.entrySet()) {
+            if (entry.getKey().groupId().equals(group.groupId())) {
+                sampled = Math.max(sampled, sessionLight(entry.getValue()));
+            }
+        }
+        if (sampled >= 0) return sampled;
+        ClientScreenProfile profile = profile(group.groupId());
+        if (profile.contentType == null) return 0;
+        return switch (profile.contentType) {
+            case VIDEO, WEB, VNC -> 0;
+            case IDLE -> 5;
+        };
+    }
+
+    private static int sessionLight(ScreenContentSession session) {
+        if (session instanceof AsyncContentSession async) session = async.loadedDelegate();
+        return session == null ? -1 : session.currentLightLevel();
     }
 
     public static void onGroupsChanged(List<ScreenGroup> groups) {
@@ -233,14 +266,28 @@ public final class ScreenContentManager {
     public static void updateProfile(UUID groupId, ClientScreenProfile profile) {
         ClientScreenProfile normalized = profile.copy();
         normalized.normalizeSources();
+        // Closing Chromium snapshots its old tabs. Commit the requested address afterwards.
+        closeSession(groupId);
+        closePanoramaForGroup(groupId);
         PROFILES.put(groupId, normalized);
         ClientScreenProfileStore.save(PROFILES);
         ScreenGroup group = GROUPS.get(groupId);
         if (group != null) {
             dev.minescreen.client.network.ClientNetworkState.sendProfile(group, normalized);
         }
-        closeSession(groupId);
-        closePanoramaForGroup(groupId);
+    }
+
+    /** Keep the next console's play button in sync without rebuilding a running decoder. */
+    static void pauseVideo(UUID groupId, int regionId, boolean paused) {
+        ScreenContentSession session = session(groupId, regionId);
+        if (session == null || session.type() != ScreenContentType.VIDEO) {
+            return;
+        }
+        session.setPaused(paused);
+        ClientScreenProfile saved = profile(groupId, regionId).copy();
+        saved.paused = paused;
+        saved.positionMs = session.positionMs();
+        saveLocalProfile(groupId, regionId, saved);
     }
 
     /** Persists and synchronizes volume without destroying Chromium or decoder state. */
@@ -319,10 +366,10 @@ public final class ScreenContentManager {
         }
         ClientScreenProfile normalized = nextProfile.copy();
         normalized.normalizeSources();
+        closeRegionSession(new RegionSessionKey(groupId, regionId));
         ClientScreenProfile root = profile(groupId);
         root.regions.put(regionId, ScreenRegionProfile.fromProfile(normalized));
         ClientScreenProfileStore.save(PROFILES);
-        closeRegionSession(new RegionSessionKey(groupId, regionId));
     }
 
     public static void saveLocalProfile(UUID groupId, int regionId, ClientScreenProfile nextProfile) {
@@ -784,9 +831,17 @@ public final class ScreenContentManager {
             return;
         }
         Minecraft minecraft = Minecraft.getInstance();
-        long elapsed = minecraft.level == null || state.paused() ? 0L
-                : Math.max(0L, minecraft.level.getGameTime() - state.serverGameTime()) * 50L;
-        long target = Math.max(0L, state.positionMs() + elapsed);
+        long elapsedTicks = minecraft.level == null || state.paused() ? 0L
+                : Math.max(0L, minecraft.level.getGameTime() - state.serverGameTime());
+        long base = Math.max(0L, state.positionMs());
+        long target;
+        if (elapsedTicks > Long.MAX_VALUE / 50L) {
+            target = Long.MAX_VALUE;
+        } else {
+            long elapsedMs = elapsedTicks * 50L;
+            target = base > Long.MAX_VALUE - elapsedMs
+                    ? Long.MAX_VALUE : base + elapsedMs;
+        }
         session.setPaused(state.paused());
         if (Math.abs(session.positionMs() - target) > 500L) {
             session.seek(target);

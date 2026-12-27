@@ -1,5 +1,9 @@
 package dev.minescreen.client;
 
+import java.util.HashSet;
+import java.util.Set;
+import java.util.UUID;
+
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 
@@ -11,6 +15,12 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.RenderFrameEvent;
+
+import dev.minescreen.MineScreen;
 import dev.minescreen.ScreenBlockEntity;
 import dev.minescreen.ScreenGeometry;
 import dev.minescreen.ScreenGroup;
@@ -19,12 +29,20 @@ import dev.minescreen.client.content.ScreenRegionLayout;
 import dev.minescreen.client.content.ScreenRotation;
 
 /**
- * Renders the entire configured plane from one anchor block. The texture is registered once and
- * the vertex data is submitted each frame without allocating a texture or touching OpenGL upload
- * APIs. Video/VNC sessions update their existing DynamicTexture in place.
+ * A joined plane is submitted once by its first visible tile, not necessarily its master.
+ * Chunk and block-entity culling are allowed to hide the master independently of the rest.
  */
+@EventBusSubscriber(modid = MineScreen.MOD_ID, value = Dist.CLIENT)
 public final class ScreenBlockRenderer implements BlockEntityRenderer<ScreenBlockEntity> {
     private static final double SEAM_OVERLAP = 0.00075D;
+    private static final Set<UUID> DRAWN = new HashSet<>();
+
+    @SubscribeEvent
+    public static void beginFrame(RenderFrameEvent.Pre event) {
+        DRAWN.clear();
+        ScreenOptics.beginFrame();
+    }
+
     public ScreenBlockRenderer(BlockEntityRendererProvider.Context context) {
     }
 
@@ -32,15 +50,15 @@ public final class ScreenBlockRenderer implements BlockEntityRenderer<ScreenBloc
     public void render(ScreenBlockEntity blockEntity, float partialTick, PoseStack poseStack,
             MultiBufferSource bufferSource, int packedLight, int packedOverlay) {
         Level level = blockEntity.getLevel();
-        if (level == null || !level.isClientSide || !ScreenTileIndex.isLive(level, blockEntity)) {
-            return;
-        }
+        if (level == null || !level.isClientSide) return;
         boolean moving = !(level instanceof ClientLevel);
         ScreenGroup group = moving ? MovingScreenGroupManager.groupAt(blockEntity)
                 : ScreenGroupManager.groupAt(blockEntity);
-        if (group == null || !group.master().equals(blockEntity.getBlockPos())) {
-            return;
-        }
+        if (group == null) return;
+        // Virtual levels can render a contraption in more than one transform in the same frame.
+        if (moving ? !group.master().equals(blockEntity.getBlockPos()) : DRAWN.contains(group.groupId())) return;
+        if (!ScreenTileIndex.isLive(level, blockEntity)) return;
+        if (!moving) DRAWN.add(group.groupId());
         if (moving) {
             // This frame is also the visibility signal for a moving canvas. It keeps video/CEF
             // alive while Create actually renders the contraption, without treating local
@@ -95,17 +113,14 @@ public final class ScreenBlockRenderer implements BlockEntityRenderer<ScreenBloc
             ScreenRenderSource source = moving
                     ? ScreenContentManager.sourceForMoving(group, canvas.regionId())
                     : ScreenContentManager.sourceFor(group, canvas.regionId());
-            java.util.List<net.minecraft.core.BlockPos> tiles = canvas.group().tiles().stream()
-                    .sorted(java.util.Comparator
-                            .comparingInt((net.minecraft.core.BlockPos pos) ->
-                                    ScreenGeometry.coordinate(pos, upDirection) - originVertical)
-                            .thenComparingInt(pos -> ScreenGeometry.coordinate(pos, rightDirection)
-                                    - originHorizontal))
-                    .toList();
+            // UVs depend on coordinates, not iteration order. Do not sort every tile every frame.
+            var tiles = canvas.group().tiles();
             if (rotation != 0) {
                 renderRotatedCanvas(level, groupOrigin, right, up, group, profile, canvas, source,
                         tiles, rightDirection, upDirection, originHorizontal, originVertical,
                         rotation, pose, bufferSource);
+                if (!moving) ScreenOptics.draw(level, group, canvas, blockEntity.getBlockPos(),
+                        profile.disabledTiles, rotation, pose, bufferSource);
                 continue;
             }
             for (ScreenRenderSource.Pane pane : source.panes()) {
@@ -154,6 +169,8 @@ public final class ScreenBlockRenderer implements BlockEntityRenderer<ScreenBloc
                         u0, u1, vTop, vBottom, 255);
                 }
             }
+            if (!moving) ScreenOptics.draw(level, group, canvas, blockEntity.getBlockPos(),
+                    profile.disabledTiles, rotation, pose, bufferSource);
         }
     }
 
@@ -161,7 +178,7 @@ public final class ScreenBlockRenderer implements BlockEntityRenderer<ScreenBloc
             Vec3 upVector, ScreenGroup group,
             dev.minescreen.client.content.ClientScreenProfile profile,
             ScreenRegionLayout.Canvas canvas, ScreenRenderSource source,
-            java.util.List<net.minecraft.core.BlockPos> tiles,
+            Set<net.minecraft.core.BlockPos> tiles,
             net.minecraft.core.Direction rightDirection,
             net.minecraft.core.Direction upDirection, int originHorizontal, int originVertical,
             int rotation, PoseStack.Pose pose, MultiBufferSource buffers) {
@@ -319,6 +336,8 @@ public final class ScreenBlockRenderer implements BlockEntityRenderer<ScreenBloc
         int originUp = ScreenGeometry.coordinate(group.origin(), up);
         ScreenHostNetworkManager.Surface surface = panorama.surface();
         for (ScreenRenderSource.Pane pane : panorama.source().panes()) {
+            pane.bind();
+            VertexConsumer consumer = buffers.getBuffer(pane.renderType());
             for (net.minecraft.core.BlockPos tile : group.tiles()) {
                 if (!ScreenTileIndex.isLive(level, tile, group.facing())
                         || profile.disabledTiles.contains(tile.asLong())) {
@@ -373,8 +392,6 @@ public final class ScreenBlockRenderer implements BlockEntityRenderer<ScreenBloc
                         globalRight, globalTop);
                 Vec3 topLeft = panoramaPoint(groupOrigin, rightVector, upVector, group, surface,
                         globalLeft, globalTop);
-                pane.bind();
-                VertexConsumer consumer = buffers.getBuffer(pane.renderType());
                 arbitraryQuad(consumer, pose, bottomLeft, bottomRight, topRight, topLeft,
                         u0, u1, vTop, vBottom, 255);
             }

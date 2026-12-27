@@ -96,7 +96,8 @@ public final class CompatibilityScreen extends ResponsiveMineScreen {
 
         var platform = CompatibilityManager.platform();
         Component platformLine = Component.translatable("screen.minescreen.compatibility.platform",
-                platform.os(), platform.osVersion(), platform.architecture(), platform.runtime());
+                platform.os().name(), platform.osVersion(), platform.architecture().name(),
+                platform.runtime().name());
         graphics.drawString(font, platformLine, panelLeft + 18, panelTop + 45,
                 0xFF9FB1C5, false);
         graphics.drawString(font,

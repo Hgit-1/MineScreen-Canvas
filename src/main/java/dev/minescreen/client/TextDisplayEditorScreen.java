@@ -1,41 +1,40 @@
 package dev.minescreen.client;
 
+import org.lwjgl.glfw.GLFW;
+
+import dev.minescreen.DisplayBackMode;
 import dev.minescreen.TextDisplayAnimation;
 import dev.minescreen.TextDisplayBlockEntity;
-import dev.minescreen.DisplayBackMode;
-import dev.minescreen.client.ui.MineScreenUiRegistry;
 import dev.minescreen.network.TextDisplayUpdatePayload;
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.EditBox;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.network.PacketDistributor;
 
-/** Compact editor whose panel, labels and widgets share MineScreen's composited UI layer. */
+/** Plain and electric boards share a live, editable color and type preview. */
 public final class TextDisplayEditorScreen extends ResponsiveMineScreen {
+    private static final String TEXT = "screen.minescreen.text_display.";
+    private static final int WIDTH = 520, HEIGHT = 302;
     private final BlockPos pos;
-    private final TextDisplayBlockEntity initial;
     private final boolean backSide;
     private final boolean electric;
-    private EditBox textBox;
-    private EditBox textColorBox;
-    private EditBox backgroundColorBox;
-    private Button animationButton;
-    private Button speedButton;
-    private Button fontSizeButton;
-    private Button backModeButton;
+    private String text;
+    private String foreground;
+    private String background;
     private TextDisplayAnimation animation;
     private float speed;
     private int fontSize;
     private DisplayBackMode backMode;
-    private Component status = Component.empty();
-    private int statusColor = 0xFFB8C7D9;
-    private int panelLeft;
-    private int panelTop;
-    private int panelWidth;
+    private MineScreenEditBox textBox;
+    private MineScreenEditBox textColorBox;
+    private MineScreenEditBox backgroundColorBox;
+    private Button speedButton;
+    private Button saveButton;
+    private Integer fg;
+    private Integer bg;
+    private int left;
+    private int top;
 
     public TextDisplayEditorScreen(TextDisplayBlockEntity display) {
         this(display, false);
@@ -43,12 +42,13 @@ public final class TextDisplayEditorScreen extends ResponsiveMineScreen {
 
     public TextDisplayEditorScreen(TextDisplayBlockEntity display, boolean backSide) {
         super(Component.translatable(display.isElectric()
-                ? "screen.minescreen.electric_display.title"
-                : "screen.minescreen.text_display.title"));
+                ? "screen.minescreen.electric_display.title" : TEXT + "title"));
         pos = display.getBlockPos().immutable();
-        initial = display;
         this.backSide = backSide;
         electric = display.isElectric();
+        text = display.text(backSide);
+        foreground = String.format("#%08X", display.textColor(backSide));
+        background = String.format("#%08X", display.backgroundColor(backSide));
         animation = display.animation(backSide);
         speed = display.speed(backSide);
         fontSize = display.fontSize(backSide);
@@ -62,47 +62,77 @@ public final class TextDisplayEditorScreen extends ResponsiveMineScreen {
 
     @Override
     protected void init() {
-        configureResponsiveLayout(540, 290);
-        panelWidth = Math.min(520, layoutWidth() - 20);
-        int panelHeight = 270;
-        panelLeft = (layoutWidth() - panelWidth) / 2;
-        panelTop = (layoutHeight() - panelHeight) / 2;
-        int left = panelLeft + 16;
-        int contentWidth = panelWidth - 32;
-
-        textBox = new MineScreenEditBox(font, left, panelTop + 54, contentWidth, 20,
-                Component.translatable("screen.minescreen.text_display.text"));
-        textBox.setMaxLength(TextDisplayBlockEntity.MAX_TEXT_LENGTH);
-        textBox.setValue(initial.text(backSide));
-        addRenderableWidget(textBox);
-
-        int half = (contentWidth - 8) / 2;
-        textColorBox = new MineScreenEditBox(font, left, panelTop + 103, half, 20,
-                Component.translatable("screen.minescreen.text_display.text_color"));
-        textColorBox.setMaxLength(9);
-        textColorBox.setValue(colorString(initial.textColor(backSide)));
-        addRenderableWidget(textColorBox);
-        backgroundColorBox = new MineScreenEditBox(font, left + half + 8, panelTop + 103, half,
-                20, Component.translatable("screen.minescreen.text_display.background_color"));
-        backgroundColorBox.setMaxLength(9);
-        backgroundColorBox.setValue(colorString(initial.backgroundColor(backSide)));
-        addRenderableWidget(backgroundColorBox);
-
-        animationButton = addRenderableWidget(MineScreenButton.create(animationLabel(),
-                button -> cycleAnimation(), left, panelTop + 133, half, 20));
-        speedButton = addRenderableWidget(MineScreenButton.create(speedLabel(),
-                button -> cycleSpeed(), left + half + 8, panelTop + 133, half, 20));
-        fontSizeButton = addRenderableWidget(MineScreenButton.create(fontSizeLabel(),
-                button -> cycleFontSize(), left, panelTop + 158, contentWidth, 20));
-        backModeButton = addRenderableWidget(MineScreenButton.create(backModeLabel(),
-                button -> cycleBackMode(), panelLeft + panelWidth - 158, panelTop + 7, 144, 20));
-        backModeButton.visible = backModeButton.active = !backSide && !electric;
-        addRenderableWidget(MineScreenButton.create(
-                Component.translatable("screen.minescreen.save"), button -> save(),
-                left, panelTop + 226, half, 20));
-        addRenderableWidget(MineScreenButton.create(Component.translatable("gui.cancel"),
-                button -> onClose(), left + half + 8, panelTop + 226, half, 20));
+        configureResponsiveLayout(WIDTH + 20, HEIGHT + 20);
+        left = (layoutWidth() - WIDTH) / 2;
+        top = (layoutHeight() - HEIGHT) / 2;
+        textBox = field("text", 16, 54, 488, TextDisplayBlockEntity.MAX_TEXT_LENGTH, text);
+        textColorBox = field("text_color", 16, 103, 216, 9, foreground);
+        backgroundColorBox = field("background_color", 264, 103, 216, 9, background);
+        button(Component.translatable(TEXT + "swap"), 16, 131, 116, b -> colors(background, foreground));
+        button(Component.translatable(TEXT + "light"), 140, 131, 116, b -> colors("#132135", "#F5F8FC"));
+        button(Component.translatable(TEXT + "dark"), 264, 131, 116, b -> colors("#F5F8FC", "#132135"));
+        button(Component.translatable(TEXT + "amber"), 388, 131, 116, b -> colors("#FFBC31", "#120E08"));
+        button(animationLabel(), 16, 159, 240, b -> {
+            var values = TextDisplayAnimation.values();
+            animation = values[(animation.ordinal() + 1) % values.length];
+            b.setMessage(animationLabel());
+            speedButton.active = animation != TextDisplayAnimation.STATIC;
+        });
+        speedButton = button(Component.translatable(TEXT + "speed", speed), 264, 159, 116, b -> {
+            speed = speed < 0.75F ? 1.0F : speed < 1.5F ? 2.0F : speed < 3.0F ? 4.0F : 0.5F;
+            b.setMessage(Component.translatable(TEXT + "speed", speed));
+        });
+        speedButton.active = animation != TextDisplayAnimation.STATIC;
+        button(Component.translatable(TEXT + "font_size", fontSize), 388, 159, 116, b -> {
+            fontSize = switch (fontSize) {
+                case 25 -> 50; case 50 -> 75; case 75 -> 100; case 100 -> 125;
+                case 125 -> 150; case 150 -> 200; default -> 25;
+            };
+            b.setMessage(Component.translatable(TEXT + "font_size", fontSize));
+        });
+        if (!backSide && !electric) {
+            button(backModeLabel(), 360, 7, 144, b -> {
+                backMode = backMode.next();
+                b.setMessage(backModeLabel());
+            });
+        }
+        button(Component.translatable("gui.cancel"), 16, 268, 240, b -> onClose());
+        saveButton = button(Component.translatable("screen.minescreen.save_close"), 264, 268, 240,
+                b -> save()).primary();
+        textBox.setResponder(value -> validateDraft());
+        textColorBox.setResponder(value -> validateDraft());
+        backgroundColorBox.setResponder(value -> validateDraft());
+        validateDraft();
         setInitialFocus(textBox);
+    }
+
+    private MineScreenButton button(Component label, int x, int y, int width, Button.OnPress action) {
+        return addRenderableWidget(MineScreenButton.create(label, action, left + x, top + y, width, 20));
+    }
+
+    private MineScreenEditBox field(String key, int x, int y, int width, int limit, String value) {
+        var box = new MineScreenEditBox(font, left + x, top + y, width, 20, Component.translatable(TEXT + key));
+        box.setMaxLength(limit);
+        box.setValue(value);
+        return addRenderableWidget(box);
+    }
+
+    private void colors(String newFg, String newBg) {
+        textColorBox.setValue(newFg);
+        backgroundColorBox.setValue(newBg);
+    }
+
+    private void validateDraft() {
+        text = textBox.getValue();
+        foreground = textColorBox.getValue();
+        background = backgroundColorBox.getValue();
+        fg = parseColor(foreground);
+        bg = parseColor(background);
+        boolean validText = TextDisplayBlockEntity.validText(text);
+        textBox.setInvalid(!validText);
+        textColorBox.setInvalid(fg == null);
+        backgroundColorBox.setInvalid(bg == null);
+        saveButton.active = validText && fg != null && bg != null;
     }
 
     @Override
@@ -112,112 +142,70 @@ public final class TextDisplayEditorScreen extends ResponsiveMineScreen {
                 (logicalX, logicalY, tick) -> renderLayer(graphics, logicalX, logicalY, tick));
     }
 
-    private void renderLayer(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        int panelHeight = 270;
-        graphics.fillGradient(panelLeft, panelTop, panelLeft + panelWidth, panelTop + panelHeight,
-                0xFF1A202B, 0xFF0F141D);
-        graphics.fill(panelLeft, panelTop, panelLeft + 4, panelTop + panelHeight,
-                electric ? 0xFF62FFF1 : 0xFFFFD43B);
-        graphics.fill(panelLeft + 4, panelTop + 34, panelLeft + panelWidth, panelTop + 35,
-                0xFF394657);
-        graphics.drawString(font, title, panelLeft + 16, panelTop + 13, 0xFFF4F7FB, false);
+    private void renderLayer(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
+        g.fill(left, top, left + WIDTH, top + HEIGHT, 0xFF111923);
+        g.fill(left, top, left + WIDTH, top + 34, 0xFF1E2C3D);
+        g.fill(left, top, left + 4, top + 34, electric ? 0xFF62FFF1 : 0xFFFFD43B);
+        g.drawString(font, title, left + 16, top + 13, 0xFFF4F7FB, false);
         if (backSide) {
-            graphics.drawString(font, Component.translatable("screen.minescreen.back.editing"),
-                    panelLeft + 170, panelTop + 13, 0xFFFFD43B, false);
+            g.drawString(font, Component.translatable("screen.minescreen.back.editing"),
+                    left + 256, top + 13, 0xFFFFD43B, false);
         }
-        graphics.drawString(font, Component.translatable("screen.minescreen.text_display.text"),
-                panelLeft + 16, panelTop + 43, 0xFFD8E2EE, false);
-        graphics.drawString(font,
-                Component.translatable("screen.minescreen.text_display.text_color"),
-                panelLeft + 16, panelTop + 91, 0xFF9EB0C4, false);
-        graphics.drawString(font,
-                Component.translatable("screen.minescreen.text_display.background_color"),
-                panelLeft + 20 + (panelWidth - 40) / 2, panelTop + 91, 0xFF9EB0C4, false);
-
-        int previewLeft = panelLeft + 16;
-        int previewTop = panelTop + 184;
-        int previewRight = panelLeft + panelWidth - 16;
-        int background = parseColor(backgroundColorBox.getValue(), initial.backgroundColor(backSide));
-        int foreground = parseColor(textColorBox.getValue(), initial.textColor(backSide));
-        graphics.fill(previewLeft, previewTop, previewRight, previewTop + 30, background);
+        g.drawString(font, textBox.getMessage(), left + 16, top + 42, 0xFFD8E2EE, false);
+        String count = text.length() + " / " + TextDisplayBlockEntity.MAX_TEXT_LENGTH;
+        g.drawString(font, count, left + 504 - font.width(count), top + 42,
+                text.length() == TextDisplayBlockEntity.MAX_TEXT_LENGTH ? 0xFFFFD43B : 0xFF9EB0C4, false);
+        colorLabel(g, textColorBox, fg);
+        colorLabel(g, backgroundColorBox, bg);
+        int ink = fg == null ? 0xFFFFFFFF : fg;
+        g.fill(left + 16, top + 189, left + 504, top + 235, bg == null ? 0xFF101820 : bg);
         if (electric) {
-            for (int y = previewTop + 4; y < previewTop + 30; y += 5) {
-                graphics.fill(previewLeft, y, previewRight, y + 1, foreground & 0x24FFFFFF);
+            for (int y = top + 193; y < top + 235; y += 5) {
+                g.fill(left + 16, y, left + 504, y + 1, ink & 0x24FFFFFF);
             }
         }
-        String preview = font.plainSubstrByWidth(textBox.getValue(), previewRight - previewLeft - 12);
-        graphics.drawCenteredString(font, preview, (previewLeft + previewRight) / 2,
-                previewTop + 10, foreground);
-        if (!status.getString().isEmpty()) {
-            graphics.drawString(font, status, previewLeft, panelTop + 252, statusColor, false);
+        float scale = fontSize / 100F;
+        String preview = font.plainSubstrByWidth(text, (int) (476 / scale));
+        g.pose().pushPose();
+        g.pose().translate(left + WIDTH / 2, top + 212, 0);
+        g.pose().scale(scale, scale, 1);
+        g.drawString(font, preview, -font.width(preview) / 2, -font.lineHeight / 2, ink, false);
+        g.pose().popPose();
+        boolean same = fg != null && fg.equals(bg);
+        String hint = !TextDisplayBlockEntity.validText(text) ? "error_text" : !saveButton.active
+                ? "error_color" : same ? "same_color" : "shortcuts";
+        g.drawString(font, Component.translatable(TEXT + hint), left + 16, top + 246,
+                !saveButton.active ? 0xFFFF7878 : same ? 0xFFFFD43B : 0xFF9EB0C4, false);
+        for (var child : renderables) child.render(g, mouseX, mouseY, partialTick);
+        g.flush();
+    }
+
+    private void colorLabel(GuiGraphics g, MineScreenEditBox box, Integer color) {
+        g.drawString(font, box.getMessage(), box.getX(), top + 91, 0xFFB6C9DB, false);
+        int x = box.getX() + box.getWidth() + 4;
+        g.fill(x, top + 103, x + 20, top + 123, color == null ? 0xFFFF7878 : 0xFF71869D);
+        g.fill(x + 1, top + 104, x + 19, top + 122, color == null ? 0xFF111923 : color);
+    }
+
+    @Override
+    public boolean keyPressed(int key, int scan, int modifiers) {
+        if (key == GLFW.GLFW_KEY_S && hasControlDown()) {
+            save();
+            return true;
         }
-        for (net.minecraft.client.gui.components.events.GuiEventListener child : children()) {
-            if (child instanceof net.minecraft.client.gui.components.Renderable renderable) {
-                renderable.render(graphics, mouseX, mouseY, partialTick);
-            }
-        }
-        graphics.flush();
-    }
-
-    private void cycleAnimation() {
-        TextDisplayAnimation[] values = TextDisplayAnimation.values();
-        animation = values[(animation.ordinal() + 1) % values.length];
-        animationButton.setMessage(animationLabel());
-    }
-
-    private void cycleSpeed() {
-        speed = speed < 0.75F ? 1.0F : speed < 1.5F ? 2.0F : speed < 3.0F ? 4.0F : 0.5F;
-        speedButton.setMessage(speedLabel());
-    }
-
-    private void cycleFontSize() {
-        fontSize = switch (fontSize) {
-            case 25 -> 50;
-            case 50 -> 75;
-            case 75 -> 100;
-            case 100 -> 125;
-            case 125 -> 150;
-            case 150 -> 200;
-            default -> 25;
-        };
-        fontSizeButton.setMessage(fontSizeLabel());
-    }
-
-    private void cycleBackMode() {
-        backMode = backMode.next();
-        backModeButton.setMessage(backModeLabel());
+        return super.keyPressed(key, scan, modifiers);
     }
 
     private void save() {
-        Minecraft minecraft = Minecraft.getInstance();
-        if (minecraft.level == null || !TextDisplayBlockEntity.validText(textBox.getValue())) {
-            error("screen.minescreen.text_display.error_text");
-            return;
-        }
-        Integer foreground = parseColorStrict(textColorBox.getValue());
-        Integer background = parseColorStrict(backgroundColorBox.getValue());
-        if (foreground == null || background == null) {
-            error("screen.minescreen.text_display.error_color");
-            return;
-        }
-        PacketDistributor.sendToServer(new TextDisplayUpdatePayload(
-                minecraft.level.dimension().location(), pos, textBox.getValue(), foreground,
-                background, animation, speed, fontSize, backSide, backMode));
+        if (minecraft.level == null || !saveButton.active) return;
+        PacketDistributor.sendToServer(new TextDisplayUpdatePayload(minecraft.level.dimension().location(),
+                pos, text, fg, bg, animation, speed, fontSize, backSide, backMode));
         onClose();
     }
 
     private Component animationLabel() {
-        return Component.translatable("screen.minescreen.text_display.animation",
-                Component.translatable("screen.minescreen.text_display.animation."
-                        + animation.name().toLowerCase(java.util.Locale.ROOT)));
-    }
-
-    private Component speedLabel() {
-        return Component.translatable("screen.minescreen.text_display.speed", speed);
-    }
-
-    private Component fontSizeLabel() {
-        return Component.translatable("screen.minescreen.text_display.font_size", fontSize);
+        return Component.translatable(TEXT + "animation", Component.translatable(TEXT + "animation."
+                + animation.name().toLowerCase(java.util.Locale.ROOT)));
     }
 
     private Component backModeLabel() {
@@ -226,34 +214,14 @@ public final class TextDisplayEditorScreen extends ResponsiveMineScreen {
                         + backMode.name().toLowerCase(java.util.Locale.ROOT)));
     }
 
-    private void error(String key) {
-        status = Component.translatable(key);
-        statusColor = 0xFFFF6B6B;
-    }
-
-    private static String colorString(int color) {
-        return String.format("#%08X", color);
-    }
-
-    private static int parseColor(String value, int fallback) {
-        Integer parsed = parseColorStrict(value);
-        return parsed == null ? fallback : parsed;
-    }
-
-    private static Integer parseColorStrict(String value) {
-        String normalized = value == null ? "" : value.trim();
-        if (normalized.startsWith("#")) {
-            normalized = normalized.substring(1);
-        }
-        if (normalized.length() == 6) {
-            normalized = "FF" + normalized;
-        }
-        if (normalized.length() != 8) {
-            return null;
-        }
+    static Integer parseColor(String value) {
+        String normalized = value.trim();
+        if (normalized.startsWith("#")) normalized = normalized.substring(1);
+        if (normalized.length() == 6) normalized = "FF" + normalized;
+        if (normalized.length() != 8 || normalized.startsWith("+") || normalized.startsWith("-")) return null;
         try {
-            return (int) Long.parseLong(normalized, 16);
-        } catch (NumberFormatException exception) {
+            return Integer.parseUnsignedInt(normalized, 16);
+        } catch (NumberFormatException invalid) {
             return null;
         }
     }

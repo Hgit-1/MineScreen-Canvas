@@ -18,12 +18,44 @@ import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
-/** Optional stage-5 metadata channel. All registered payloads are state-only, never frame data. */
+/** Optional metadata/control channel. Browser, video, and VNC frame data is never registered. */
 public final class MineScreenNetwork {
-    /** Bumped when TrainServiceProfile gained per-terminus directional line names. */
-    public static final String PROTOCOL_VERSION = "15";
+    /** Combines directional train profiles and station suffixes with encrypted WEB control and state removals. */
+    public static final String PROTOCOL_VERSION = "16";
     private static final Set<String> CONTENT_TYPES = Set.of("IDLE", "VIDEO", "WEB", "VNC");
     private static final Map<NavigationKey, Long> LAST_WEB_NAVIGATION = new HashMap<>();
+    private static final int MAX_WEB_NAVIGATION_KEYS = 65_536;
+    private static final int MAX_STATE_RESPONSES_PER_REQUEST = 512;
+    private static final TickRateLimiter<java.util.UUID> TRAIN_SCHEDULE_REQUESTS =
+            new TickRateLimiter<>(16, 20L);
+    private static final TickRateLimiter<java.util.UUID> CARRIAGE_STATUS_REQUESTS =
+            new TickRateLimiter<>(32, 20L);
+    private static final TickRateLimiter<java.util.UUID> SCREEN_STATE_UPDATES =
+            new TickRateLimiter<>(8, 20L);
+    private static final TickRateLimiter<java.util.UUID> SCREEN_LIGHT_UPDATES =
+            new TickRateLimiter<>(16, 20L);
+    private static final TickRateLimiter<java.util.UUID> SCREEN_CONTROL_REQUESTS =
+            new TickRateLimiter<>(20, 20L);
+    private static final TickRateLimiter<java.util.UUID> STATE_REQUESTS =
+            new TickRateLimiter<>(1, 20L);
+    private static final TickRateLimiter<java.util.UUID> WEB_PEER_ANNOUNCES =
+            new TickRateLimiter<>(48, 100L);
+    private static final TickRateLimiter<java.util.UUID> WEB_NAVIGATION_REQUESTS =
+            new TickRateLimiter<>(20, 20L);
+    private static final TickRateLimiter<java.util.UUID> WEB_PEER_COMMANDS =
+            new TickRateLimiter<>(16, 20L);
+    private static final TickRateLimiter<java.util.UUID> WEB_PEER_INPUTS =
+            new TickRateLimiter<>(240, 20L);
+    private static final TickRateLimiter<java.util.UUID> DISPLAY_UPDATES =
+            new TickRateLimiter<>(20, 20L);
+    private static final TickRateLimiter<java.util.UUID> TRAFFIC_TEMPLATE_ANNOUNCES =
+            new TickRateLimiter<>(128, 20L);
+    private static final TickRateLimiter<java.util.UUID> TRAFFIC_TEMPLATE_REQUESTS =
+            new TickRateLimiter<>(8, 20L);
+    private static final TickRateLimiter<java.util.UUID> TRAFFIC_TEMPLATE_CHUNKS =
+            new TickRateLimiter<>(64, 20L);
+    private static final TickRateLimiter<java.util.UUID> TRAFFIC_TEMPLATE_CATALOGS =
+            new TickRateLimiter<>(1, 20L);
 
     private static final Map<ServerPlayer, Integer> PROFILE_REQUESTS = new java.util.WeakHashMap<>();
     private static final Map<ServerPlayer, Integer> PROFILE_UPDATES = new java.util.WeakHashMap<>();
@@ -37,6 +69,10 @@ public final class MineScreenNetwork {
                 MineScreenNetwork::handleStateUpdate);
         registrar.playToClient(ScreenStatePayload.TYPE, ScreenStatePayload.STREAM_CODEC,
                 MineScreenNetwork::handleState);
+        registrar.playToClient(ScreenStateRemovedPayload.TYPE, ScreenStateRemovedPayload.STREAM_CODEC,
+                MineScreenNetwork::handleStateRemoved);
+        registrar.playToServer(ScreenLightUpdatePayload.TYPE, ScreenLightUpdatePayload.STREAM_CODEC,
+                MineScreenNetwork::handleScreenLight);
         registrar.playToServer(ScreenControlRequestPayload.TYPE, ScreenControlRequestPayload.STREAM_CODEC,
                 MineScreenNetwork::handleControl);
         registrar.playToServer(ScreenStateRequestPayload.TYPE, ScreenStateRequestPayload.STREAM_CODEC,
@@ -47,6 +83,8 @@ public final class MineScreenNetwork {
                 MineScreenNetwork::handleWebPeerAnnounce);
         registrar.playToClient(WebPeerDirectoryPayload.TYPE, WebPeerDirectoryPayload.STREAM_CODEC,
                 MineScreenNetwork::handleWebPeerDirectory);
+        registrar.playBidirectional(WebPeerActionPayload.TYPE, WebPeerActionPayload.STREAM_CODEC,
+                MineScreenNetwork::handleWebPeerAction);
         registrar.playToServer(TextDisplayUpdatePayload.TYPE, TextDisplayUpdatePayload.STREAM_CODEC,
                 MineScreenNetwork::handleTextDisplayUpdate);
         registrar.playToServer(TrafficDisplayUpdatePayload.TYPE, TrafficDisplayUpdatePayload.STREAM_CODEC,
@@ -161,6 +199,8 @@ public final class MineScreenNetwork {
     private static void handleCarriageStatusRequest(CarriageStatusRequestPayload payload,
             net.neoforged.neoforge.network.handling.IPayloadContext context) {
         if (!(context.player() instanceof ServerPlayer player)) return;
+        if (!CARRIAGE_STATUS_REQUESTS.allow(player.getUUID(),
+                player.serverLevel().getGameTime())) return;
         var status = dev.minescreen.compat.CreateTrainScheduleServerCompat.carriageStatus(
                 player.serverLevel(), payload.trainId(), player.position(),
                 payload.turnaroundStation());
@@ -184,7 +224,8 @@ public final class MineScreenNetwork {
             net.neoforged.neoforge.network.handling.IPayloadContext context) {
         if (!(context.player() instanceof ServerPlayer player)) return;
         ServerLevel level = player.serverLevel();
-        if (!level.dimension().location().equals(payload.dimension())
+        if (!TRAIN_SCHEDULE_REQUESTS.allow(player.getUUID(), level.getGameTime())
+                || !level.dimension().location().equals(payload.dimension())
                 || payload.trainType() == null || payload.trainType().length() > 96
                 || payload.turnaroundStation() == null
                 || payload.turnaroundStation().length() > 128
@@ -218,6 +259,8 @@ public final class MineScreenNetwork {
     private static void handleTrafficTemplateAnnounce(TrafficTemplateAnnouncePayload payload,
             net.neoforged.neoforge.network.handling.IPayloadContext context) {
         if (context.player() instanceof ServerPlayer player) {
+            if (!TRAFFIC_TEMPLATE_ANNOUNCES.allow(player.getUUID(),
+                    player.serverLevel().getGameTime())) return;
             TrafficTemplateSyncServer.announce(player, payload);
         } else if (FMLEnvironment.dist.isClient()) {
             dev.minescreen.client.traffic.TrafficTemplateSyncClient.acceptAnnouncement(payload);
@@ -227,6 +270,8 @@ public final class MineScreenNetwork {
     private static void handleTrafficTemplateRequest(TrafficTemplateRequestPayload payload,
             net.neoforged.neoforge.network.handling.IPayloadContext context) {
         if (context.player() instanceof ServerPlayer player) {
+            if (!TRAFFIC_TEMPLATE_REQUESTS.allow(player.getUUID(),
+                    player.serverLevel().getGameTime())) return;
             TrafficTemplateSyncServer.request(player, payload);
         } else if (FMLEnvironment.dist.isClient()) {
             dev.minescreen.client.traffic.TrafficTemplateSyncClient.acceptRequest(payload);
@@ -236,6 +281,8 @@ public final class MineScreenNetwork {
     private static void handleTrafficTemplateChunk(TrafficTemplateChunkPayload payload,
             net.neoforged.neoforge.network.handling.IPayloadContext context) {
         if (context.player() instanceof ServerPlayer player) {
+            if (!TRAFFIC_TEMPLATE_CHUNKS.allow(player.getUUID(),
+                    player.serverLevel().getGameTime())) return;
             TrafficTemplateSyncServer.chunk(player, payload);
         } else if (FMLEnvironment.dist.isClient()) {
             dev.minescreen.client.traffic.TrafficTemplateSyncClient.acceptChunk(payload);
@@ -246,6 +293,8 @@ public final class MineScreenNetwork {
             TrafficTemplateCatalogRequestPayload payload,
             net.neoforged.neoforge.network.handling.IPayloadContext context) {
         if (context.player() instanceof ServerPlayer player) {
+            if (!TRAFFIC_TEMPLATE_CATALOGS.allow(player.getUUID(),
+                    player.serverLevel().getGameTime())) return;
             TrafficTemplateSyncServer.catalog(player);
         }
     }
@@ -254,7 +303,8 @@ public final class MineScreenNetwork {
             net.neoforged.neoforge.network.handling.IPayloadContext context) {
         if (!(context.player() instanceof ServerPlayer player)) return;
         ServerLevel level = player.serverLevel();
-        if (!level.dimension().location().equals(payload.dimension())
+        if (!DISPLAY_UPDATES.allow(player.getUUID(), level.getGameTime())
+                || !level.dimension().location().equals(payload.dimension())
                 || player.distanceToSqr(payload.pos().getX() + 0.5D, payload.pos().getY() + 0.5D,
                         payload.pos().getZ() + 0.5D) > 256.0D
                 || payload.side() < 0 || payload.side() > 1
@@ -304,7 +354,8 @@ public final class MineScreenNetwork {
     private static void handleMovingCeilingDisplayUpdate(
             MovingCeilingDisplayUpdatePayload payload,
             net.neoforged.neoforge.network.handling.IPayloadContext context) {
-        if (!(context.player() instanceof ServerPlayer player)
+        if (!(context.player() instanceof ServerPlayer player)) return;
+        if (!DISPLAY_UPDATES.allow(player.getUUID(), player.serverLevel().getGameTime())
                 || payload.entityId() < 0 || payload.side() < 0 || payload.side() > 1
                 || payload.mode() == null
                 || !dev.minescreen.TextDisplayBlockEntity.validTrafficField(payload.line())
@@ -337,7 +388,8 @@ public final class MineScreenNetwork {
             MovingTrafficDisplayUpdatePayload payload,
             net.neoforged.neoforge.network.handling.IPayloadContext context) {
         if (context.player() instanceof ServerPlayer player) {
-            if (payload.entityId() < 0 || !validMovingTrafficPayload(payload)) return;
+            if (!DISPLAY_UPDATES.allow(player.getUUID(), player.serverLevel().getGameTime())
+                    || payload.entityId() < 0 || !validMovingTrafficPayload(payload)) return;
             dev.minescreen.compat.CreateTrainScheduleServerCompat.updateMovingTrafficDisplay(
                     player.serverLevel(), player, payload);
         } else if (FMLEnvironment.dist.isClient()) {
@@ -380,7 +432,8 @@ public final class MineScreenNetwork {
             return;
         }
         ServerLevel level = player.serverLevel();
-        if (!level.dimension().location().equals(payload.dimension())
+        if (!DISPLAY_UPDATES.allow(player.getUUID(), level.getGameTime())
+                || !level.dimension().location().equals(payload.dimension())
                 || player.distanceToSqr(payload.pos().getX() + 0.5D,
                         payload.pos().getY() + 0.5D, payload.pos().getZ() + 0.5D) > 256.0D
                 || !dev.minescreen.TextDisplayBlockEntity.validText(payload.text())
@@ -418,7 +471,8 @@ public final class MineScreenNetwork {
             return;
         }
         ServerLevel level = player.serverLevel();
-        if (!level.dimension().location().equals(payload.dimension())
+        if (!DISPLAY_UPDATES.allow(player.getUUID(), level.getGameTime())
+                || !level.dimension().location().equals(payload.dimension())
                 || player.distanceToSqr(payload.pos().getX() + 0.5D, payload.pos().getY() + 0.5D,
                         payload.pos().getZ() + 0.5D) > 256.0D
                 || !validTrafficPayload(payload)
@@ -490,14 +544,17 @@ public final class MineScreenNetwork {
             return;
         }
         ServerLevel level = player.serverLevel();
+        if (!SCREEN_STATE_UPDATES.allow(player.getUUID(), level.getGameTime())) return;
         dev.minescreen.ScreenGroup actualGroup = ServerScreenGroupResolver.resolve(level, payload.master());
         if (!level.dimension().location().equals(payload.dimension())
                 || player.distanceToSqr(payload.master().getX() + 0.5D, payload.master().getY() + 0.5D,
                         payload.master().getZ() + 0.5D) > 256.0D
-                || actualGroup == null || !actualGroup.groupId().equals(payload.screenId())
+                || actualGroup == null || !ServerScreenGroupResolver.fullyLoaded(level, actualGroup)
+                || !actualGroup.groupId().equals(payload.screenId())
                 || !actualGroup.master().equals(payload.master())
                 || actualGroup.columns() != payload.columns() || actualGroup.rows() != payload.rows()
                 || payload.columns() > 128 || payload.rows() > 128
+                || payload.access() == null
                 || !CONTENT_TYPES.contains(payload.contentType())
                 || !validSourceReference(payload.contentType(), payload.sourceReference(),
                         player.getServer())) {
@@ -505,6 +562,7 @@ public final class MineScreenNetwork {
         }
         ServerScreenStateData data = ServerScreenStateData.get(level);
         ServerScreenStateData.State state = data.get(payload.screenId());
+        boolean invalidatePeers = false;
         if (state == null) {
             state = new ServerScreenStateData.State(payload.screenId(), payload.dimension(), payload.master(),
                     payload.columns(), payload.rows(), payload.contentType(), payload.sourceReference(),
@@ -514,6 +572,13 @@ public final class MineScreenNetwork {
             if (!state.owner.equals(player.getUUID()) && !player.hasPermissions(2)) {
                 return;
             }
+            invalidatePeers = ("WEB".equals(state.contentType)
+                    || "WEB".equals(payload.contentType()))
+                    && (!state.contentType.equals(payload.contentType())
+                            || state.access != payload.access()
+                            || !state.master.equals(payload.master())
+                            || state.columns != payload.columns()
+                            || state.rows != payload.rows());
             state.master = payload.master().immutable();
             state.columns = payload.columns();
             state.rows = payload.rows();
@@ -526,7 +591,8 @@ public final class MineScreenNetwork {
             state.volume = clampVolume(payload.volume());
             state.access = payload.access();
         }
-        data.put(state);
+        if (!data.put(state)) return;
+        if (invalidatePeers) WebPeerRegistry.removeScreen(player.server, state.screenId);
         sendStateNear(level, state);
     }
 
@@ -536,6 +602,7 @@ public final class MineScreenNetwork {
             return;
         }
         ServerLevel level = player.serverLevel();
+        if (!WEB_NAVIGATION_REQUESTS.allow(player.getUUID(), level.getGameTime())) return;
         ServerScreenStateData data = ServerScreenStateData.get(level);
         ServerScreenStateData.State state = data.get(payload.screenId());
         dev.minescreen.ScreenGroup actualGroup = state == null ? null
@@ -555,9 +622,11 @@ public final class MineScreenNetwork {
         Long previousTick = LAST_WEB_NAVIGATION.get(key);
         // Server-side abuse guard. The client already waits for a URL to remain stable, but an
         // untrusted client cannot force a broadcast more than once per four server ticks.
-        if (previousTick != null && gameTime - previousTick < 4L) {
+        if (previousTick != null && gameTime >= previousTick
+                && gameTime - previousTick < 4L) {
             return;
         }
+        if (previousTick == null && LAST_WEB_NAVIGATION.size() >= MAX_WEB_NAVIGATION_KEYS) return;
         LAST_WEB_NAVIGATION.put(key, gameTime);
         if (payload.url().equals(state.sourceReference)) {
             return;
@@ -573,6 +642,7 @@ public final class MineScreenNetwork {
             return;
         }
         ServerLevel level = player.serverLevel();
+        if (!WEB_PEER_ANNOUNCES.allow(player.getUUID(), level.getGameTime())) return;
         ServerScreenStateData.State state = ServerScreenStateData.get(level).get(payload.screenId());
         dev.minescreen.ScreenGroup actualGroup = state == null ? null
                 : ServerScreenGroupResolver.resolve(level, state.master);
@@ -587,11 +657,61 @@ public final class MineScreenNetwork {
         WebPeerRegistry.announce(player, payload, state);
     }
 
+    private static void handleWebPeerAction(WebPeerActionPayload payload,
+            net.neoforged.neoforge.network.handling.IPayloadContext context) {
+        if (context.player() instanceof ServerPlayer player) {
+            ServerLevel level = player.serverLevel();
+            byte[] message = payload.message();
+            TickRateLimiter<java.util.UUID> limiter = WebPeerActionPolicy.command(message)
+                    ? WEB_PEER_COMMANDS : WEB_PEER_INPUTS;
+            if (!limiter.allow(player.getUUID(), level.getGameTime())) return;
+            ServerScreenStateData.State state = ServerScreenStateData.get(level)
+                    .get(payload.screenId());
+            dev.minescreen.ScreenGroup actualGroup = state == null ? null
+                    : ServerScreenGroupResolver.resolve(level, state.master);
+            if (!MineScreenConfig.WEB_PEER_DISTRIBUTION.get()
+                    || state == null || !"WEB".equals(state.contentType)
+                    || !level.dimension().location().equals(payload.dimension())
+                    || !state.master.equals(payload.master())
+                    || actualGroup == null || !actualGroup.groupId().equals(state.screenId)
+                    || player.distanceToSqr(state.master.getX() + 0.5D,
+                            state.master.getY() + 0.5D,
+                            state.master.getZ() + 0.5D) > 256.0D
+                    || !mayNavigate(player, state)
+                    || !WebPeerActionPolicy.valid(message,
+                            url -> validSourceReference("WEB", url, player.getServer()))) {
+                return;
+            }
+            WebPeerRegistry.routeAction(player, payload, state);
+        } else if (FMLEnvironment.dist.isClient()) {
+            dev.minescreen.client.web.WebPeerService.acceptAction(payload);
+        }
+    }
+
     private static void handleWebPeerDirectory(WebPeerDirectoryPayload payload,
             net.neoforged.neoforge.network.handling.IPayloadContext context) {
         if (FMLEnvironment.dist.isClient()) {
             dev.minescreen.client.web.WebPeerService.acceptDirectory(payload);
         }
+    }
+
+    private static void handleScreenLight(ScreenLightUpdatePayload payload,
+            net.neoforged.neoforge.network.handling.IPayloadContext context) {
+        if (!(context.player() instanceof ServerPlayer player)
+                || payload.level() < 0 || payload.level() > 15) return;
+        ServerLevel level = player.serverLevel();
+        if (!SCREEN_LIGHT_UPDATES.allow(player.getUUID(), level.getGameTime())
+                || !level.dimension().location().equals(payload.dimension())) return;
+        dev.minescreen.ScreenGroup group = ServerScreenGroupResolver.resolve(level, payload.master());
+        if (group == null || !group.groupId().equals(payload.screenId())
+                || group.tiles().size() > 4096 || group.columns() > 128 || group.rows() > 128
+                || group.bounds().distanceToSqr(player.position()) > 256.0D) return;
+        // Dynamic local media may light a screen in single-player or an unclaimed world. Once the
+        // server holds an owner for this screen, only that owner (or an operator) may change it.
+        ServerScreenStateData.State state = ServerScreenStateData.get(level).get(payload.screenId());
+        if (state != null && !state.owner.equals(player.getUUID()) && !player.hasPermissions(2)) return;
+        dev.minescreen.ScreenBlockLight.receive(level, payload.screenId(), payload.level(),
+                player.getUUID(), level.getGameTime());
     }
 
     private static void handleControl(ScreenControlRequestPayload payload,
@@ -600,18 +720,21 @@ public final class MineScreenNetwork {
             return;
         }
         ServerLevel level = player.serverLevel();
+        if (!SCREEN_CONTROL_REQUESTS.allow(player.getUUID(), level.getGameTime())) return;
         ServerScreenStateData data = ServerScreenStateData.get(level);
         ServerScreenStateData.State state = data.get(payload.screenId());
         dev.minescreen.ScreenGroup actualGroup = state == null ? null
                 : ServerScreenGroupResolver.resolve(level, state.master);
-        if (state == null || actualGroup == null || !actualGroup.groupId().equals(state.screenId)
+        if (state == null || actualGroup == null
+                || !actualGroup.groupId().equals(state.screenId)
                 || player.distanceToSqr(state.master.getX() + 0.5D, state.master.getY() + 0.5D,
                 state.master.getZ() + 0.5D) > 256.0D) {
             return;
         }
         // Protocol-compatible retirement of the old exclusive lease. New clients never request a
         // lease, and any request from an older client clears stale ownership instead of locking out
-        // other players. Each client sends input directly to its own browser/RFB connection.
+        // other players. Independent sessions handle input locally; peer WEB actions use the
+        // separately validated server-routed action payload.
         if (state.controller != null) {
             state.controller = null;
             data.setDirty();
@@ -625,13 +748,20 @@ public final class MineScreenNetwork {
             return;
         }
         ServerLevel level = player.serverLevel();
+        if (!STATE_REQUESTS.allow(player.getUUID(), level.getGameTime())) return;
         double radius = synchronizationRadius();
-        for (ServerScreenStateData.State state : ServerScreenStateData.get(level).states()) {
-            if (player.distanceToSqr(state.master.getX() + 0.5D, state.master.getY() + 0.5D,
-                    state.master.getZ() + 0.5D) <= radius * radius) {
-                context.reply(state.payload(level.getGameTime()));
-            }
-        }
+        ServerScreenStateData.get(level).states().stream()
+                .filter(state -> state.dimension.equals(level.dimension().location())
+                        && validSourceReference(state.contentType, state.sourceReference,
+                                player.getServer())
+                        && player.distanceToSqr(state.master.getX() + 0.5D,
+                                state.master.getY() + 0.5D,
+                                state.master.getZ() + 0.5D) <= radius * radius)
+                .sorted(java.util.Comparator.comparingDouble(state -> player.distanceToSqr(
+                        state.master.getX() + 0.5D, state.master.getY() + 0.5D,
+                        state.master.getZ() + 0.5D)))
+                .limit(MAX_STATE_RESPONSES_PER_REQUEST)
+                .forEach(state -> context.reply(state.payload(level.getGameTime())));
     }
 
     private static void handleState(ScreenStatePayload payload,
@@ -641,9 +771,17 @@ public final class MineScreenNetwork {
         }
     }
 
-    private static boolean validSourceReference(String contentType, String value,
+    private static void handleStateRemoved(ScreenStateRemovedPayload payload,
+            net.neoforged.neoforge.network.handling.IPayloadContext context) {
+        if (FMLEnvironment.dist.isClient()) {
+            dev.minescreen.client.network.ClientNetworkState.remove(payload);
+        }
+    }
+
+    static boolean validSourceReference(String contentType, String value,
             net.minecraft.server.MinecraftServer server) {
-        if (value == null || value.length() > 2048 || value.indexOf('\0') >= 0) {
+        if (contentType == null || value == null || value.length() > 2048
+                || value.indexOf('\0') >= 0) {
             return false;
         }
         if (contentType.equals("IDLE")) {
@@ -660,11 +798,12 @@ public final class MineScreenNetwork {
             }
             String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
             if (contentType.equals("WEB")) {
-                return scheme.equals("https") || scheme.equals("http")
+                if (server == null || !server.isSingleplayer() || server.isPublished()) {
+                    return MineScreenConfig.multiplayerWebPolicy().allowsReference(uri);
+                }
+                return scheme.equals("https") || (scheme.equals("http")
                         && SourceReferencePolicy.permitsHttp(MineScreenConfig.ALLOW_HTTP.get(),
-                                MineScreenConfig.UNRESTRICTED_SINGLEPLAYER.get(),
-                                server != null && server.isSingleplayer(),
-                                server != null && server.isPublished());
+                                MineScreenConfig.UNRESTRICTED_SINGLEPLAYER.get(), true, false));
             }
             return contentType.equals("VNC") && scheme.equals("vnc");
         } catch (RuntimeException exception) {
@@ -682,13 +821,58 @@ public final class MineScreenNetwork {
                 synchronizationRadius(), state.payload(level.getGameTime()));
     }
 
+    static void sendStateRemovedNear(ServerLevel level, ServerScreenStateData.State state) {
+        PacketDistributor.sendToPlayersNear(level, null, state.master.getX() + 0.5D,
+                state.master.getY() + 0.5D, state.master.getZ() + 0.5D,
+                synchronizationRadius(), new ScreenStateRemovedPayload(state.screenId));
+    }
+
     static void releasePlayer(java.util.UUID playerId) {
         LAST_WEB_NAVIGATION.keySet().removeIf(key -> key.player().equals(playerId));
+        TRAIN_SCHEDULE_REQUESTS.remove(playerId);
+        CARRIAGE_STATUS_REQUESTS.remove(playerId);
+        SCREEN_STATE_UPDATES.remove(playerId);
+        SCREEN_LIGHT_UPDATES.remove(playerId);
+        dev.minescreen.ScreenBlockLight.removeReporter(playerId);
+        SCREEN_CONTROL_REQUESTS.remove(playerId);
+        STATE_REQUESTS.remove(playerId);
+        WEB_PEER_ANNOUNCES.remove(playerId);
+        WEB_NAVIGATION_REQUESTS.remove(playerId);
+        WEB_PEER_COMMANDS.remove(playerId);
+        WEB_PEER_INPUTS.remove(playerId);
+        DISPLAY_UPDATES.remove(playerId);
+        TRAFFIC_TEMPLATE_ANNOUNCES.remove(playerId);
+        TRAFFIC_TEMPLATE_REQUESTS.remove(playerId);
+        TRAFFIC_TEMPLATE_CHUNKS.remove(playerId);
+        TRAFFIC_TEMPLATE_CATALOGS.remove(playerId);
+        TrafficTemplateSyncServer.releasePlayer(playerId);
         net.minecraft.server.MinecraftServer server =
                 net.neoforged.neoforge.server.ServerLifecycleHooks.getCurrentServer();
         if (server != null) {
             WebPeerRegistry.removePlayer(server, playerId);
         }
+    }
+
+    static void releaseServer(net.minecraft.server.MinecraftServer server) {
+        LAST_WEB_NAVIGATION.clear();
+        TRAIN_SCHEDULE_REQUESTS.clear();
+        CARRIAGE_STATUS_REQUESTS.clear();
+        SCREEN_STATE_UPDATES.clear();
+        SCREEN_LIGHT_UPDATES.clear();
+        dev.minescreen.ScreenBlockLight.clear();
+        SCREEN_CONTROL_REQUESTS.clear();
+        STATE_REQUESTS.clear();
+        WEB_PEER_ANNOUNCES.clear();
+        WEB_NAVIGATION_REQUESTS.clear();
+        WEB_PEER_COMMANDS.clear();
+        WEB_PEER_INPUTS.clear();
+        DISPLAY_UPDATES.clear();
+        TRAFFIC_TEMPLATE_ANNOUNCES.clear();
+        TRAFFIC_TEMPLATE_REQUESTS.clear();
+        TRAFFIC_TEMPLATE_CHUNKS.clear();
+        TRAFFIC_TEMPLATE_CATALOGS.clear();
+        TrafficTemplateSyncServer.releaseServer(server);
+        WebPeerRegistry.clear();
     }
 
     private static double synchronizationRadius() {

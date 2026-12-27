@@ -14,7 +14,6 @@ import dev.minescreen.client.compat.MovingStructureCompat;
 import dev.minescreen.client.traffic.TrafficStationLocator;
 import dev.minescreen.client.traffic.TrafficTemplateRepository;
 import dev.minescreen.client.traffic.TrafficTemplateRepository.StationProfile;
-import dev.minescreen.client.ui.MineScreenUiRegistry;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
@@ -66,6 +65,7 @@ public final class StationAliasEditorScreen extends ResponsiveMineScreen {
 
     @Override
     protected void init() {
+        if (createName != null) saveCurrent();
         configureResponsiveLayout(576, 310);
         panelWidth = Math.min(560, layoutWidth() - 16);
         left = (layoutWidth() - panelWidth) / 2;
@@ -85,11 +85,13 @@ public final class StationAliasEditorScreen extends ResponsiveMineScreen {
                 button -> changeStation(1), left + panelWidth - 108, top + 142, 92, 20));
         autoMatchButton = addRenderableWidget(MineScreenButton.create(
                 Component.translatable("screen.minescreen.station_alias.auto_match_all"),
-                button -> autoMatchAll(), left + 16, top + 170, inner, 20));
+                button -> autoMatchAll(), left + 16, top + 170, inner - 164, 20));
+        addRenderableWidget(MineScreenButton.create(Component.translatable("screen.minescreen.lcd.unmapped"),
+                button -> nextUnmapped(), left + panelWidth - 176, top + 170, 160, 20)).active = !stations.isEmpty();
         int half = (inner - 8) / 2;
         addRenderableWidget(MineScreenButton.create(
                 Component.translatable("screen.minescreen.station_alias.save"),
-                button -> saveAndClose(), left + 16, top + 254, half, 20));
+                button -> saveAndClose(), left + 16, top + 254, half, 20).primary());
         addRenderableWidget(MineScreenButton.create(Component.translatable("gui.cancel"),
                 button -> minecraft.setScreen(parent), left + 24 + half, top + 254, half, 20));
         loadStation();
@@ -144,6 +146,35 @@ public final class StationAliasEditorScreen extends ResponsiveMineScreen {
         saveCurrent();
         index = Math.max(0, Math.min(stations.size() - 1, index + delta));
         loadStation();
+    }
+
+    private void nextUnmapped() {
+        saveCurrent();
+        for (int step = 1; step <= stations.size(); step++) {
+            int next = (index + step) % stations.size();
+            if (bindings.getOrDefault(stations.get(next).code(), "").isBlank()) {
+                index = next;
+                loadStation();
+                return;
+            }
+        }
+        message = Component.translatable("screen.minescreen.lcd.complete");
+        messageColor = 0xFF62E6A7;
+    }
+
+    @Override
+    public boolean keyPressed(int key, int scan, int modifiers) {
+        if (createName.isFocused() && (key == org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER
+                || key == org.lwjgl.glfw.GLFW.GLFW_KEY_KP_ENTER)) {
+            nextUnmapped();
+            return true;
+        }
+        return super.keyPressed(key, scan, modifiers);
+    }
+
+    @Override
+    public void onClose() {
+        minecraft.setScreen(parent);
     }
 
     private void useSuggestion() {
@@ -265,9 +296,9 @@ public final class StationAliasEditorScreen extends ResponsiveMineScreen {
             StationProfile station = stations.get(index);
             String stationTitle = station.code() + (station.displayName().isBlank()
                     ? "" : "  ·  " + station.displayName());
-            graphics.drawString(font, Component.translatable(
-                    "screen.minescreen.station_alias.station",
-                    index + 1, stations.size(), stationTitle),
+            Component name = Component.translatable("screen.minescreen.station_alias.station",
+                    index + 1, stations.size(), stationTitle);
+            graphics.drawString(font, font.plainSubstrByWidth(name.getString(), panelWidth - 176),
                     left + 16, top + 57, 0xFFFFD166, false);
             graphics.drawString(font, Component.translatable(
                     "screen.minescreen.station_alias.mapped_progress",

@@ -7,6 +7,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -70,11 +71,14 @@ public final class ExternalBrowserSession implements BrowserSession {
     private int width;
     private int height;
     private boolean focused;
-    private boolean closed;
+    private int mouseButtons;
+    private PaneTarget dragTarget;
+    private volatile boolean closed;
     private boolean pointerLocked;
     private String errorMessage;
     private int restartAttempts;
     private long restartAfterNanos;
+    private long lastRenderedNanos;
 
     public ExternalBrowserSession(ScreenGroup group, ClientScreenProfile profile, Path executable) {
         this.group = group;
@@ -90,7 +94,7 @@ public final class ExternalBrowserSession implements BrowserSession {
         createTab(profile.source, true);
         if (profile.webTabs != null) {
             profile.webTabs.stream().filter(url -> url != null && !url.equals(profile.source))
-                    .filter(NetworkRequestPolicy::isAllowed)
+                    .filter(NetworkRequestPolicy::isWebAllowed)
                     .limit(Math.max(0, MineScreenConfig.MAX_WEB_TABS_PER_SESSION.get() - 1L))
                     .forEach(url -> createTab(url, false));
         }
@@ -100,13 +104,29 @@ public final class ExternalBrowserSession implements BrowserSession {
     @Override public ScreenContentType type() { return ScreenContentType.WEB; }
 
     @Override
+    public int currentLightLevel() {
+        int level = 0;
+        for (int index : visibleTabIndices()) {
+            Tab tab = tabs.get(index);
+            if (!BrowserSession.blankPage(tab.url) && !tab.status.failed() && !tab.status.loading()) {
+                level = Math.max(level, tab.frames.currentLightLevel());
+            }
+        }
+        return level;
+    }
+
+    @Override
     public ScreenRenderSource renderSource() {
         List<Integer> indices = visibleTabIndices();
         List<float[]> bounds = paneBounds(splitLayout, indices.size());
         List<ScreenRenderSource.Pane> panes = new ArrayList<>();
         for (int pane = 0; pane < indices.size(); pane++) {
             Tab tab = tabs.get(indices.get(pane));
-            ScreenRenderSource frame = tab.frames.renderSource();
+            lastRenderedNanos = System.nanoTime();
+            String jpeg = tab.pendingFrames.poll(lastRenderedNanos, MineScreenClientConfig.EXTERNAL_WEB_MAX_FPS.get());
+            if (jpeg != null) tab.frames.acceptBase64(jpeg);
+            ScreenRenderSource frame = BrowserSession.blankPage(tab.url) && !tab.status.failed()
+                    ? dev.minescreen.client.ScreenTextureManager.blackRenderSource() : tab.frames.renderSource();
             ScreenRenderSource source = frame == null ? tab.status.renderSource() : frame;
             float[] area = bounds.get(pane);
             panes.add(new ScreenRenderSource.Pane(area[0], area[1], area[2], area[3],
@@ -122,10 +142,11 @@ public final class ExternalBrowserSession implements BrowserSession {
         if ((process == null || !process.alive()) && !closed) {
             scheduleOrRestartBrowser();
         }
-        boolean visible = ScreenVisibility.evaluate(group).active();
+        List<Integer> visible = ScreenVisibility.activeOrRecentlyRendered(group, lastRenderedNanos)
+                ? visibleTabIndices() : List.of();
         for (int index = 0; index < tabs.size(); index++) {
             Tab tab = tabs.get(index);
-            boolean tabVisible = visible && visibleTabIndices().contains(index);
+            boolean tabVisible = visible.contains(index);
             setScreencast(tab, tabVisible);
             if (tabVisible && tab.screenshotFallback) {
                 captureFallbackFrame(tab);
@@ -201,7 +222,7 @@ public final class ExternalBrowserSession implements BrowserSession {
 
     @Override
     public boolean navigate(String url) {
-        if (!NetworkRequestPolicy.isAllowed(url)) return false;
+        if (!NetworkRequestPolicy.isWebAllowed(url)) return false;
         Tab tab = active();
         tab.status.loading(url);
         JsonObject params = new JsonObject();
@@ -254,7 +275,7 @@ public final class ExternalBrowserSession implements BrowserSession {
 
     @Override
     public boolean openTab(String url, boolean activate) {
-        if (!NetworkRequestPolicy.isAllowed(url) || tabs.size() >= maxTabs()) return false;
+        if (!NetworkRequestPolicy.isWebAllowed(url) || tabs.size() >= maxTabs()) return false;
         createTab(url, activate);
         applyLayout();
         return true;
@@ -309,12 +330,27 @@ public final class ExternalBrowserSession implements BrowserSession {
 
     private void mouse(String type, int x, int y, int button, int clickCount, double wheel) {
         PaneTarget target = paneTarget(x, y);
+        if (dragTarget != null && !tabs.contains(dragTarget.tab)) {
+            mouseButtons = 0;
+            dragTarget = null;
+        }
+        if (dragTarget != null && (target == null || target.tab != dragTarget.tab)) {
+            target = dragTarget;
+        }
         if (target == null) return;
-        if (type.equals("mousePressed")) activateTab(target.index);
+        int mask = button >= 0 && button <= 2 ? 1 << button : 0;
+        if (type.equals("mousePressed")) {
+            mouseButtons |= mask;
+            if (target.index != activeTab) activateTab(target.index);
+        } else if (type.equals("mouseReleased")) {
+            mouseButtons &= ~mask;
+        }
+        dragTarget = mouseButtons == 0 ? null : target;
         JsonObject params = new JsonObject();
         params.addProperty("type", type);
         params.addProperty("x", target.x);
         params.addProperty("y", target.y);
+        params.addProperty("buttons", mouseButtons);
         if (button >= 0) params.addProperty("button", mouseButton(button));
         if (clickCount > 0) params.addProperty("clickCount", clickCount);
         if (type.equals("mouseWheel")) {
@@ -359,22 +395,40 @@ public final class ExternalBrowserSession implements BrowserSession {
         active().cdp.send("Runtime.evaluate", params);
     }
 
-    @Override public String errorMessage() { return errorMessage; }
-
-    private void createTab(String url, boolean activate) {
-        ExternalBrowserProcess.PageTarget target = process.openPage("about:blank");
-        Tab tab = new Tab(target.id(), url, new PeerFrameTexture(UUID.randomUUID(), FRAMES),
-                new BrowserStatusTexture(group.groupId(), width, height));
-        tab.status.loading(url);
-        tab.cdp = new CdpConnection(target.webSocketEndpoint(),
-                (method, params) -> event(tab, method, params));
-        tabs.add(tab);
-        initialize(tab, url);
-        if (activate || activeTab < 0) activeTab = tabs.size() - 1;
+    @Override
+    public String errorMessage() {
+        return errorMessage != null || tabs.isEmpty() ? errorMessage : active().pageError;
     }
 
-    private void initialize(Tab tab, String url) {
+    private void createTab(String url, boolean activate) {
+        var target = process.openPage("about:blank");
+        boolean background = !activate && splitLayout == WebSplitLayout.SINGLE;
+        Tab tab = new Tab(target, url, new PeerFrameTexture(UUID.randomUUID(), FRAMES),
+                new BrowserStatusTexture(group.groupId(), background ? 64 : width, background ? 64 : height));
+        tab.status.loading(url);
+        tab.cdp = new CdpConnection(target.thenApply(ExternalBrowserProcess.PageTarget::webSocketEndpoint),
+                (method, params) -> event(tab, method, params));
+        tabs.add(tab);
+        initialize(tab, url, background);
+        if (activate || activeTab < 0) activeTab = tabs.size() - 1;
+        if (background) {
+            // /json/new foregrounds even a restored background tab in Chromium.
+            target.thenRun(() -> Minecraft.getInstance().execute(() -> {
+                if (!closed && !tabs.isEmpty() && tabs.contains(tab)) active().cdp.send("Page.bringToFront");
+            }));
+        }
+    }
+
+    private void initialize(Tab tab, String url, boolean background) {
         tab.cdp.send("Page.enable");
+        // JPEG has no alpha; composite transparent page backgrounds before capture.
+        JsonObject black = new JsonObject();
+        black.addProperty("r", 0);
+        black.addProperty("g", 0);
+        black.addProperty("b", 0);
+        JsonObject backgroundOverride = new JsonObject();
+        backgroundOverride.add("color", black);
+        tab.cdp.send("Emulation.setDefaultBackgroundColorOverride", backgroundOverride);
         tab.cdp.send("Network.enable");
         tab.cdp.send("Runtime.enable");
         JsonObject fetch = new JsonObject();
@@ -394,7 +448,7 @@ public final class ExternalBrowserSession implements BrowserSession {
         JsonObject hook = new JsonObject();
         hook.addProperty("source", TAB_HOOK);
         tab.cdp.send("Page.addScriptToEvaluateOnNewDocument", hook);
-        resize(tab, width, height);
+        resize(tab, background ? 64 : width, background ? 64 : height);
         navigateTab(tab, url);
     }
 
@@ -407,15 +461,16 @@ public final class ExternalBrowserSession implements BrowserSession {
     }
 
     private void event(Tab tab, String method, JsonObject params) {
-        if (closed) return;
+        if (closed || tab.closed) return;
         switch (method) {
             case "Page.screencastFrame" -> {
-                byte[] jpeg = Base64.getDecoder().decode(params.get("data").getAsString());
-                tab.frames.accept(jpeg);
-                tab.status.ready(tab.url);
+                // Chromium stops producing frames if even a few ACKs go missing.
                 JsonObject ack = new JsonObject();
                 ack.addProperty("sessionId", params.get("sessionId").getAsInt());
                 tab.cdp.send("Page.screencastFrameAck", ack);
+                if (!tab.screencasting) return;
+                tab.pendingFrames.offer(params.get("data").getAsString());
+                tab.status.ready(tab.url);
             }
             case "Page.frameNavigated" -> {
                 JsonObject frame = params.getAsJsonObject("frame");
@@ -424,7 +479,10 @@ public final class ExternalBrowserSession implements BrowserSession {
                     if (NetworkRequestPolicy.isAllowedRequest(next)) tab.url = next;
                 }
             }
-            case "Page.loadEventFired" -> tab.status.ready(tab.url);
+            case "Page.loadEventFired" -> {
+                tab.pageError = null;
+                tab.status.ready(tab.url);
+            }
             case "Network.responseReceived" -> {
                 JsonObject response = params.getAsJsonObject("response");
                 if (response != null && response.has("url") && response.has("remoteIPAddress")
@@ -456,6 +514,7 @@ public final class ExternalBrowserSession implements BrowserSession {
                 String name = params.get("name").getAsString();
                 String payload = params.get("payload").getAsString();
                 Minecraft.getInstance().execute(() -> {
+                    if (closed || tab.closed) return;
                     if (name.equals("minescreenOpenTab")) openTab(payload, true);
                     else if (name.equals("minescreenPointerLock")) {
                         pointerLocked = payload.startsWith("1");
@@ -470,6 +529,7 @@ public final class ExternalBrowserSession implements BrowserSession {
 
     private void setScreencast(Tab tab, boolean enabled) {
         if (tab.screencasting == enabled) return;
+        tab.pendingFrames.reset();
         tab.screencasting = enabled;
         if (enabled) {
             if (tab.screenshotFallback) return;
@@ -478,9 +538,11 @@ public final class ExternalBrowserSession implements BrowserSession {
             params.addProperty("quality", MineScreenClientConfig.EXTERNAL_WEB_JPEG_QUALITY.get());
             params.addProperty("maxWidth", Math.max(1, tab.viewportWidth));
             params.addProperty("maxHeight", Math.max(1, tab.viewportHeight));
-            int everyNth = Math.max(1, 60 / MineScreenClientConfig.EXTERNAL_WEB_MAX_FPS.get());
-            params.addProperty("everyNthFrame", everyNth);
+            // Video-only pages often deliver 24 or 25 changes/sec, not 60. Sampling every
+            // second change would permanently halve playback even with a 30 FPS budget.
+            params.addProperty("everyNthFrame", 1);
             tab.cdp.send("Page.startScreencast", params).exceptionally(failure -> {
+                if (closed || tab.closed) return null;
                 // Older Chromium builds (notably emergency Win7 choices) may not implement
                 // screencasting. Keep the page alive and switch to rate-limited screenshots.
                 tab.screenshotFallback = true;
@@ -507,11 +569,18 @@ public final class ExternalBrowserSession implements BrowserSession {
         params.addProperty("captureBeyondViewport", false);
         tab.cdp.send("Page.captureScreenshot", params).thenAccept(result -> {
             if (result.has("data")) {
+                if (tab.captureFailures > 0) {
+                    tab.captureFailures = 0;
+                    tab.pageError = null;
+                }
                 tab.frames.accept(Base64.getDecoder().decode(result.get("data").getAsString()));
                 tab.status.ready(tab.url);
             }
         }).exceptionally(failure -> {
-            fail(tab, failure);
+            // Chromium can switch renderers during navigation. Give the new page time to attach.
+            if (++tab.captureFailures == 3) {
+                fail(tab, failure);
+            }
             return null;
         }).whenComplete((ignored, failure) -> tab.screenshotPending = false);
     }
@@ -608,20 +677,23 @@ public final class ExternalBrowserSession implements BrowserSession {
     }
 
     private void fail(Tab tab, Throwable failure) {
+        if (closed || tab.closed) return;
         Throwable cause = failure == null ? null : failure.getCause() == null ? failure : failure.getCause();
-        errorMessage = cause == null ? "Compatibility browser failed"
+        tab.pageError = cause == null ? "Compatibility browser failed"
                 : cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
-        tab.status.error(tab.url, 0, errorMessage);
+        tab.status.error(tab.url, 0, tab.pageError);
     }
 
     private void destroyTab(Tab tab) {
+        tab.closed = true;
         int texture = tab.frames.textureId();
         if (texture > 0) WebThumbnailCache.capture(group.groupId(), tab.url, texture,
                 tab.frames.width(), tab.frames.height());
         tab.cdp.close();
         tab.frames.close();
         tab.status.close();
-        process.closePage(tab.targetId);
+        ExternalBrowserProcess owner = process;
+        tab.target.thenAccept(page -> owner.closePage(page.id()));
     }
 
     @Override
@@ -677,20 +749,25 @@ public final class ExternalBrowserSession implements BrowserSession {
     }
 
     private static final class Tab {
-        private final String targetId;
+        private final CompletableFuture<ExternalBrowserProcess.PageTarget> target;
         private final PeerFrameTexture frames;
+        private final ScreencastFrames pendingFrames = new ScreencastFrames();
         private final BrowserStatusTexture status;
         private CdpConnection cdp;
-        private String url;
+        private volatile String url;
         private int viewportWidth;
         private int viewportHeight;
-        private boolean screencasting;
+        private volatile boolean closed;
+        private volatile boolean screencasting;
+        private volatile String pageError;
+        private int captureFailures;
         private volatile boolean screenshotFallback;
         private volatile boolean screenshotPending;
         private volatile long nextScreenshotNanos;
 
-        private Tab(String targetId, String url, PeerFrameTexture frames, BrowserStatusTexture status) {
-            this.targetId = targetId;
+        private Tab(CompletableFuture<ExternalBrowserProcess.PageTarget> target, String url,
+                PeerFrameTexture frames, BrowserStatusTexture status) {
+            this.target = target;
             this.url = url;
             this.frames = frames;
             this.status = status;

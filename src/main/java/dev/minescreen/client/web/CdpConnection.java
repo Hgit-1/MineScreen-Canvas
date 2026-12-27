@@ -7,56 +7,61 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
+import java.util.function.Function;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 /** Minimal asynchronous Chrome DevTools Protocol transport over a loopback WebSocket. */
 final class CdpConnection implements WebSocket.Listener, AutoCloseable {
-    private final AtomicLong ids = new AtomicLong();
+    private long nextId;
     private final Map<Long, CompletableFuture<JsonObject>> pending = new ConcurrentHashMap<>();
     private final StringBuilder text = new StringBuilder();
     private final BiConsumer<String, JsonObject> eventHandler;
-    private final CompletableFuture<WebSocket> opened;
+    private CompletableFuture<WebSocket> writes;
     private volatile WebSocket socket;
     private volatile boolean closed;
 
-    CdpConnection(URI endpoint, BiConsumer<String, JsonObject> eventHandler) {
+    CdpConnection(CompletableFuture<URI> endpoint, BiConsumer<String, JsonObject> eventHandler) {
+        this(listener -> endpoint.thenCompose(uri -> HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(5)).build().newWebSocketBuilder()
+                .connectTimeout(Duration.ofSeconds(5)).buildAsync(uri, listener)), eventHandler);
+    }
+
+    CdpConnection(Function<WebSocket.Listener, CompletableFuture<WebSocket>> connect,
+            BiConsumer<String, JsonObject> eventHandler) {
         this.eventHandler = eventHandler;
-        opened = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
-                .newWebSocketBuilder().connectTimeout(Duration.ofSeconds(5))
-                .buildAsync(endpoint, this);
-        opened.whenComplete((value, failure) -> {
-            if (failure != null) {
-                failAll(failure);
-            } else {
-                socket = value;
-            }
+        writes = connect.apply(this);
+        writes.whenComplete((value, failure) -> {
+            if (failure != null) failAll(failure);
+            else if (closed) value.abort();
         });
     }
 
-    CompletableFuture<JsonObject> send(String method, JsonObject parameters) {
+    synchronized CompletableFuture<JsonObject> send(String method, JsonObject parameters) {
         if (closed) {
             return CompletableFuture.failedFuture(new IllegalStateException("browser connection closed"));
         }
-        long id = ids.incrementAndGet();
+        long id = ++nextId;
         JsonObject message = new JsonObject();
         message.addProperty("id", id);
         message.addProperty("method", method);
         message.add("params", parameters == null ? new JsonObject() : parameters);
         CompletableFuture<JsonObject> result = new CompletableFuture<>();
         pending.put(id, result);
-        opened.thenCompose(webSocket -> webSocket.sendText(message.toString(), true))
-                .whenComplete((ignored, failure) -> {
-                    if (failure != null) {
-                        CompletableFuture<JsonObject> removed = pending.remove(id);
-                        if (removed != null) removed.completeExceptionally(failure);
-                    }
-                });
-        result.orTimeout(8L, java.util.concurrent.TimeUnit.SECONDS)
-                .whenComplete((value, failure) -> pending.remove(id, result));
+        // The JDK allows only one outstanding text write. Queue input, request decisions and
+        // screencast ACKs in order, but never wait for a CDP response to send the next command.
+        String payload = message.toString();
+        writes = writes.thenCompose(webSocket -> closed
+                ? CompletableFuture.completedFuture(webSocket)
+                : webSocket.sendText(payload, true).orTimeout(8L, TimeUnit.SECONDS));
+        writes.whenComplete((ignored, failure) -> {
+            if (failure != null) result.completeExceptionally(failure);
+            else result.orTimeout(8L, TimeUnit.SECONDS);
+        });
+        result.whenComplete((value, failure) -> pending.remove(id, result));
         return result;
     }
 
@@ -67,7 +72,8 @@ final class CdpConnection implements WebSocket.Listener, AutoCloseable {
     @Override
     public void onOpen(WebSocket webSocket) {
         socket = webSocket;
-        webSocket.request(1L);
+        if (closed) webSocket.abort();
+        else webSocket.request(1L);
     }
 
     @Override
@@ -111,6 +117,7 @@ final class CdpConnection implements WebSocket.Listener, AutoCloseable {
 
     @Override
     public void onError(WebSocket webSocket, Throwable error) {
+        closed = true;
         failAll(error);
     }
 
@@ -128,12 +135,10 @@ final class CdpConnection implements WebSocket.Listener, AutoCloseable {
     }
 
     @Override
-    public void close() {
+    public synchronized void close() {
         closed = true;
         WebSocket current = socket;
-        if (current != null) {
-            current.sendClose(WebSocket.NORMAL_CLOSURE, "MineScreen closing");
-        }
+        if (current != null) current.abort();
         failAll(new IllegalStateException("browser connection closed"));
     }
 }

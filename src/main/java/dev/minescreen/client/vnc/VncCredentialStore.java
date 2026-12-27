@@ -2,24 +2,33 @@ package dev.minescreen.client.vnc;
 
 import java.io.IOException;
 import java.io.Reader;
-import java.io.Writer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
+import com.mojang.logging.LogUtils;
+import dev.minescreen.MineScreenClientConfig;
+import dev.minescreen.util.AtomicFileIO;
 import net.minecraft.client.Minecraft;
+import org.slf4j.Logger;
 
 /**
  * Client-local VNC secrets. This file is never read by common/server code and credentials are
- * never included in a payload. It is plaintext because classic RFB authentication itself is not a
- * secure password transport; users should protect the config directory and prefer a TLS tunnel.
+ * never included in a payload. Persistence is opt-in because classic RFB authentication itself is
+ * not a secure password transport; users should protect the config directory and prefer a TLS
+ * tunnel.
  */
 public final class VncCredentialStore {
+    private static final int MAX_CREDENTIALS = 1_024;
+    private static final long MAX_CREDENTIAL_FILE_BYTES = 1_024L * 1_024L;
+    private static final Logger LOGGER = LogUtils.getLogger();
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final java.lang.reflect.Type TYPE = new TypeToken<Map<String, Credential>>() {
     }.getType();
@@ -35,8 +44,10 @@ public final class VncCredentialStore {
 
     public static synchronized void put(UUID groupId, Credential credential) {
         ensureLoaded();
+        if (!credentials.containsKey(groupId.toString())
+                && credentials.size() >= MAX_CREDENTIALS) return;
         credentials.put(groupId.toString(), credential == null ? new Credential("", "") : credential);
-        save();
+        if (MineScreenClientConfig.REMEMBER_VNC_CREDENTIALS.get()) save();
     }
 
     public static synchronized void migrate(UUID oldGroupId, UUID newGroupId) {
@@ -45,7 +56,7 @@ public final class VncCredentialStore {
             Credential credential = credentials.remove(oldGroupId.toString());
             if (credential != null) {
                 credentials.put(newGroupId.toString(), credential);
-                save();
+                if (MineScreenClientConfig.REMEMBER_VNC_CREDENTIALS.get()) save();
             }
         }
     }
@@ -56,31 +67,57 @@ public final class VncCredentialStore {
         }
         credentials = new HashMap<>();
         Path path = path();
-        Path source = Files.isRegularFile(path) ? path : legacyPath();
-        if (!Files.isRegularFile(source)) {
-            return;
-        }
-        try (Reader reader = Files.newBufferedReader(source)) {
-            Map<String, Credential> loaded = GSON.fromJson(reader, TYPE);
-            if (loaded != null) {
-                credentials.putAll(loaded);
-                if (!source.equals(path)) {
-                    // Copy back from the short-lived WebDisplays-branded development build.
-                    save();
+        AtomicFileIO.restrictToOwner(path);
+        AtomicFileIO.restrictToOwner(AtomicFileIO.backup(path));
+        AtomicFileIO.restrictToOwner(legacyPath());
+        if (!MineScreenClientConfig.REMEMBER_VNC_CREDENTIALS.get()) return;
+        for (Path source : List.of(path, AtomicFileIO.backup(path), legacyPath())) {
+            if (!Files.isRegularFile(source, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+            try (Reader reader = Files.newBufferedReader(source)) {
+                if (Files.size(source) > MAX_CREDENTIAL_FILE_BYTES) {
+                    throw new IOException("VNC credential document exceeds 1 MiB");
                 }
+                Map<String, Credential> loaded = GSON.fromJson(reader, TYPE);
+                if (loaded == null) throw new IOException("Empty credential document");
+                for (Map.Entry<String, Credential> entry : loaded.entrySet()) {
+                    if (credentials.size() >= MAX_CREDENTIALS) break;
+                    try {
+                        UUID.fromString(entry.getKey());
+                        credentials.put(entry.getKey(), entry.getValue() == null
+                                ? new Credential("", "") : entry.getValue());
+                    } catch (IllegalArgumentException ignored) {
+                    }
+                }
+                if (!loaded.isEmpty() && credentials.isEmpty()) {
+                    throw new IOException("Credential document contains no valid screen ids");
+                }
+                if (!source.equals(path)) {
+                    LOGGER.warn("Recovered MineScreen VNC credentials from {}", source);
+                    save(!source.equals(AtomicFileIO.backup(path)));
+                }
+                return;
+            } catch (IOException | RuntimeException exception) {
+                LOGGER.warn("Unable to read MineScreen VNC credentials from {}", source,
+                        exception);
             }
-        } catch (IOException | RuntimeException ignored) {
         }
     }
 
     private static void save() {
+        save(true);
+    }
+
+    private static void save(boolean keepBackup) {
         Path path = path();
         try {
             Files.createDirectories(path.getParent());
-            try (Writer writer = Files.newBufferedWriter(path)) {
-                GSON.toJson(credentials, TYPE, writer);
+            byte[] document = GSON.toJson(credentials, TYPE).getBytes(StandardCharsets.UTF_8);
+            if (document.length > MAX_CREDENTIAL_FILE_BYTES) {
+                throw new IOException("VNC credential document exceeds 1 MiB");
             }
-        } catch (IOException ignored) {
+            AtomicFileIO.writeBytes(path, document, keepBackup, true);
+        } catch (IOException exception) {
+            LOGGER.error("Unable to save MineScreen VNC credentials to {}", path, exception);
         }
     }
 
@@ -96,8 +133,13 @@ public final class VncCredentialStore {
 
     public record Credential(String username, String password) {
         public Credential {
-            username = username == null ? "" : username;
-            password = password == null ? "" : password;
+            username = limit(username, 256);
+            password = limit(password, 256);
+        }
+
+        private static String limit(String value, int maximum) {
+            if (value == null) return "";
+            return value.length() <= maximum ? value : value.substring(0, maximum);
         }
     }
 }

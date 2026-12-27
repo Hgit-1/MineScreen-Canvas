@@ -200,7 +200,7 @@ public final class FfmpegRuntimeManager {
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(10_000);
             connection.setReadTimeout(20_000);
-            connection.setRequestProperty("User-Agent", "MineScreen/1.2.1 FFmpeg runtime installer");
+            connection.setRequestProperty("User-Agent", "MineScreen/1.3.0 FFmpeg runtime installer");
             connection.connect();
             for (var certificate : connection.getServerCertificates()) {
                 if (certificate instanceof X509Certificate x509) x509.checkValidity();

@@ -2,3 +2,4 @@
 # representation deterministic on Windows and Unix runners.
 examples/traffic_templates/linear_dual_language_lcd/*.js text eol=lf
 examples/traffic_templates/linear_dual_language_lcd/*.html text eol=lf
+gradlew text eol=lf

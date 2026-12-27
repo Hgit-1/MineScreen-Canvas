@@ -2,6 +2,7 @@ package dev.minescreen;
 
 import java.util.List;
 
+import dev.minescreen.network.WebAccessPolicy;
 import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.common.TranslatableEnum;
 import net.neoforged.neoforge.common.ModConfigSpec;
@@ -15,7 +16,7 @@ public final class MineScreenConfig {
             .define("unrestricted_singleplayer", true);
 
     public static final ModConfigSpec.BooleanValue ALLOW_HTTP = BUILDER.comment(
-            "Risk: clear-text HTTP permits network observers to read or alter a page/media request.")
+            "Allow HTTP for listed sites and non-public addresses. Multiplayer WEB with an empty list already permits public HTTP. Clear text can be intercepted.")
             .define("allow_http", false);
     public static final ModConfigSpec.BooleanValue ALLOW_LOCALHOST = BUILDER.comment(
             "Risk: localhost access exposes services running on the player's machine.")
@@ -27,15 +28,20 @@ public final class MineScreenConfig {
             "Risk: cloud metadata endpoints can disclose instance credentials; keep disabled.")
             .define("allow_cloud_metadata", false);
     public static final ModConfigSpec.BooleanValue DISABLE_WHITELIST = BUILDER.comment(
-            "Risk: disabling the allow-list permits arbitrary remote domains.")
+            "Disable the legacy allow-list for other sources. A nonempty multiplayer WEB domain list is always enforced.")
             .define("disable_whitelist", false);
     public static final ModConfigSpec.BooleanValue ALLOW_FILE_PROTOCOL = BUILDER.comment(
             "Risk: file:// and local MP4 access expose files from the player's machine.")
             .define("allow_file_protocol", false);
     public static final ModConfigSpec.ConfigValue<List<? extends String>> DOMAIN_WHITELIST = BUILDER.comment(
-            "Allowed hostnames for browser and VNC destinations unless disable_whitelist is enabled.")
+            "Multiplayer WEB: empty allows public HTTP/HTTPS; otherwise only listed hosts and subdomains. VNC keeps its separate allow-list checks.")
             .defineListAllowEmpty("domain_whitelist", List.of(), () -> "example.com",
                     value -> value instanceof String host && !host.isBlank());
+
+    public static WebAccessPolicy multiplayerWebPolicy() {
+        return new WebAccessPolicy(DOMAIN_WHITELIST.get(), ALLOW_HTTP.get(), ALLOW_LOCALHOST.get(),
+                ALLOW_PRIVATE_IP.get(), ALLOW_CLOUD_METADATA.get());
+    }
 
     public static final ModConfigSpec.IntValue DEFAULT_WIDTH = BUILDER.comment(
             "Legacy Stage-1 anchor width. Newly placed screens are always one auto-joining tile.")
@@ -43,6 +49,9 @@ public final class MineScreenConfig {
     public static final ModConfigSpec.IntValue DEFAULT_HEIGHT = BUILDER.comment(
             "Legacy Stage-1 anchor height. Newly placed screens are always one auto-joining tile.")
             .defineInRange("default_height_blocks", 1, 1, 32);
+    public static final ModConfigSpec.BooleanValue POWERED_SCREEN_LIGHT = BUILDER.comment(
+            "Server: powered screens emit vanilla block light matching sampled VIDEO, WEB or VNC luminance (black emits 0). This can affect spawning.")
+            .define("powered_screen_light", true);
     public static final ModConfigSpec.IntValue MAX_RENDER_DISTANCE = BUILDER.comment(
             "Distance at which decoder/browser rendering is paused.")
             .defineInRange("max_render_distance", 96, 8, 256);
@@ -71,8 +80,8 @@ public final class MineScreenConfig {
             "Maximum near-distance video decode/upload rate.")
             .defineInRange("video_max_fps", 30, 1, 30);
     public static final ModConfigSpec.IntValue VIDEO_FAR_FPS = BUILDER.comment(
-            "Video decode/upload rate beyond half of max_render_distance.")
-            .defineInRange("video_far_fps", 10, 5, 10);
+            "Video presentation rate for small distant screens. Changing distance does not restart FFmpeg.")
+            .defineInRange("video_far_fps", 15, 5, 30);
     public static final ModConfigSpec.IntValue MAX_ACTIVE_CONTENT_SESSIONS = BUILDER.comment(
             "Maximum simultaneously finalized VIDEO/WEB/VNC backends. Additional screens remain in the asynchronous loading state until a slot is released.")
             .defineInRange("max_active_content_sessions", 8, 1, 32);
@@ -104,6 +113,9 @@ public final class MineScreenConfig {
     public static final ModConfigSpec.BooleanValue TRAFFIC_TEMPLATE_SYNC = BUILDER.comment(
             "Synchronize compiled script_scene_v1 traffic manifests between multiplayer clients. JavaScript source and local sidecar files are never uploaded or executed remotely.")
             .define("traffic_template_sync", true);
+    public static final ModConfigSpec.BooleanValue TRAFFIC_TEMPLATE_UPLOAD_OP_ONLY = BUILDER.comment(
+            "Allow only permission-level-2 operators to add or replace server-cached traffic templates. All players may still download approved templates.")
+            .define("traffic_template_upload_op_only", true);
     public static final ModConfigSpec.IntValue MAX_SYNCED_TRAFFIC_TEMPLATES = BUILDER.comment(
             "Maximum number of compiled traffic templates cached by one server world. Each manifest is limited to 256 KiB.")
             .defineInRange("max_synced_traffic_templates", 64, 1, 128);
@@ -117,7 +129,7 @@ public final class MineScreenConfig {
             "Default maximum VNC framebuffer request rate. Individual screens may override this value.")
             .defineInRange("vnc_max_fps", 20, 1, 60);
     public static final ModConfigSpec.BooleanValue WEB_PEER_DISTRIBUTION = BUILDER.comment(
-            "Enable direct peer-assisted WEB framebuffer distribution. Risk: nearby players learn each other's network addresses and page pixels travel without transport encryption. Enable on both server and clients; frames never traverse the Minecraft server.")
+            "Enable direct peer-assisted WEB framebuffer distribution. Nearby players learn each other's network addresses. Frame links use authenticated AES-GCM encryption; navigation and input pass through server ACL/rate checks. Enable on both server and clients; frames never traverse the Minecraft server.")
             .define("web_peer_distribution", false);
     public static final ModConfigSpec.IntValue WEB_PEER_LISTEN_PORT = BUILDER.comment(
             "TCP port for direct WEB peers. 0 selects an ephemeral port. Internet peers normally require a fixed forwarded port; LAN peers usually work without forwarding.")

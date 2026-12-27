@@ -35,8 +35,14 @@ public final class ScreenGroupManager {
     private static final Map<BlockPos, ScreenGroup> BY_TILE = new HashMap<>();
     private static ClientLevel level;
     private static long signature = Long.MIN_VALUE;
+    private static boolean scannedThisTick;
 
     private ScreenGroupManager() {
+    }
+
+    @SubscribeEvent
+    public static void beginClientTick(ClientTickEvent.Pre event) {
+        scannedThisTick = false;
     }
 
     @SubscribeEvent
@@ -52,6 +58,10 @@ public final class ScreenGroupManager {
             signature = Long.MIN_VALUE;
             return;
         }
+        // Power, host layout and pointer lookups all call ensure, often several times in
+        // one render pass. Share the snapshot and signature until the next client tick.
+        if (level == currentLevel && scannedThisTick) return;
+        scannedThisTick = true;
         List<ScreenBlockEntity> screens = ScreenTileIndex.snapshot(currentLevel);
         long nextSignature = signature(screens, currentLevel);
         if (level == currentLevel && nextSignature == signature) {

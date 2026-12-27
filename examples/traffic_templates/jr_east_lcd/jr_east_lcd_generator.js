@@ -1,434 +1,375 @@
-/*
- * MineScreen JR-East/Yamanote-inspired LCD reconstruction.
- *
- * The layout is an original declarative reconstruction based on a short visual reference. It
- * contains no extracted video/audio, operator logo, official font, pictogram, or screenshot.
- */
-
+/* Original JR East-inspired diagrams. No embedded photographs, fonts or operator assets.
+ * This file also runs in the MineScreen import sandbox: keep it independent of the DOM. */
 var JrEastLcdDemo = (function () {
     "use strict";
 
-    /* Clockwise demo order. The names are public station facts, not extracted artwork. */
+    // Inbound loop in JY number order. Minutes to the following station are illustrative.
     var STATIONS = [
-        {code: "01", ja: "東京", kana: "とうきょう", en: "Tokyo"},
-        {code: "02", ja: "神田", kana: "かんだ", en: "Kanda"},
-        {code: "03", ja: "秋葉原", kana: "あきはばら", en: "Akihabara"},
-        {code: "04", ja: "御徒町", kana: "おかちまち", en: "Okachimachi"},
-        {code: "05", ja: "上野", kana: "うえの", en: "Ueno"},
-        {code: "06", ja: "鶯谷", kana: "うぐいすだに", en: "Uguisudani"},
-        {code: "07", ja: "日暮里", kana: "にっぽり", en: "Nippori"},
-        {code: "08", ja: "西日暮里", kana: "にしにっぽり", en: "Nishi-Nippori"},
-        {code: "09", ja: "田端", kana: "たばた", en: "Tabata"},
-        {code: "10", ja: "駒込", kana: "こまごめ", en: "Komagome"},
-        {code: "11", ja: "巣鴨", kana: "すがも", en: "Sugamo"},
-        {code: "12", ja: "大塚", kana: "おおつか", en: "Otsuka"},
-        {code: "13", ja: "池袋", kana: "いけぶくろ", en: "Ikebukuro"},
-        {code: "14", ja: "目白", kana: "めじろ", en: "Mejiro"},
-        {code: "15", ja: "高田馬場", kana: "たかだのばば", en: "Takadanobaba"},
-        {code: "16", ja: "新大久保", kana: "しんおおくぼ", en: "Shin-Okubo"},
-        {code: "17", ja: "新宿", kana: "しんじゅく", en: "Shinjuku"},
-        {code: "18", ja: "代々木", kana: "よよぎ", en: "Yoyogi"},
-        {code: "19", ja: "原宿", kana: "はらじゅく", en: "Harajuku"},
-        {code: "20", ja: "渋谷", kana: "しぶや", en: "Shibuya"},
-        {code: "21", ja: "恵比寿", kana: "えびす", en: "Ebisu"},
-        {code: "22", ja: "目黒", kana: "めぐろ", en: "Meguro"},
-        {code: "23", ja: "五反田", kana: "ごたんだ", en: "Gotanda"},
-        {code: "24", ja: "大崎", kana: "おおさき", en: "Osaki"},
-        {code: "25", ja: "品川", kana: "しながわ", en: "Shinagawa"},
-        {code: "26", ja: "高輪ゲートウェイ", kana: "たかなわげーとうぇい", en: "Takanawa Gateway"},
-        {code: "27", ja: "田町", kana: "たまち", en: "Tamachi"},
-        {code: "28", ja: "浜松町", kana: "はままつちょう", en: "Hamamatsucho"},
-        {code: "29", ja: "新橋", kana: "しんばし", en: "Shimbashi"},
-        {code: "30", ja: "有楽町", kana: "ゆうらくちょう", en: "Yurakucho"}
-    ];
-
-    var GREEN = "#FF52CB00";
-    var GREEN_DARK = "#FF087522";
-    var RED = "#FFD31F26";
-    var YELLOW = "#FFFFD72E";
-    var PAPER = "#FFF0F0F0";
-    var INK = "#FF111111";
-
-    function seededRandom(seed) {
-        var state = (Number(seed) || 1) >>> 0;
-        return function () {
-            state = (state * 1664525 + 1013904223) >>> 0;
-            return state / 4294967296;
-        };
-    }
-
-    function rotateRoute(route, offset) {
-        var index = ((offset % route.length) + route.length) % route.length;
-        return route.slice(index).concat(route.slice(0, index));
-    }
+        ["東京", "とうきょう", "Tokyo", 2, "JC JK JT"],
+        ["神田", "かんだ", "Kanda", 2, "JC JK G"],
+        ["秋葉原", "あきはばら", "Akihabara", 2, "JB JK H"],
+        ["御徒町", "おかちまち", "Okachimachi", 2, "JK H E"],
+        ["上野", "うえの", "Ueno", 2, "JU JK G"],
+        ["鶯谷", "うぐいすだに", "Uguisudani", 2, "JK"],
+        ["日暮里", "にっぽり", "Nippori", 2, "JJ JK KS"],
+        ["西日暮里", "にしにっぽり", "Nishi-Nippori", 2, "JK C"],
+        ["田端", "たばた", "Tabata", 3, "JK"],
+        ["駒込", "こまごめ", "Komagome", 2, "N"],
+        ["巣鴨", "すがも", "Sugamo", 2, "I"],
+        ["大塚", "おおつか", "Otsuka", 3, "SA"],
+        ["池袋", "いけぶくろ", "Ikebukuro", 2, "JA JS M"],
+        ["目白", "めじろ", "Mejiro", 2, ""],
+        ["高田馬場", "たかだのばば", "Takadanobaba", 2, "T SS"],
+        ["新大久保", "しんおおくぼ", "Shin-Okubo", 2, ""],
+        ["新宿", "しんじゅく", "Shinjuku", 2, "JC JA JS"],
+        ["代々木", "よよぎ", "Yoyogi", 2, "JB E"],
+        ["原宿", "はらじゅく", "Harajuku", 3, "C F"],
+        ["渋谷", "しぶや", "Shibuya", 2, "JA JS G"],
+        ["恵比寿", "えびす", "Ebisu", 2, "JA JS H"],
+        ["目黒", "めぐろ", "Meguro", 2, "N I MG"],
+        ["五反田", "ごたんだ", "Gotanda", 2, "A IK"],
+        ["大崎", "おおさき", "Ōsaki", 3, "JS JA R"],
+        ["品川", "しながわ", "Shinagawa", 2, "JT JK JO"],
+        ["高輪ゲートウェイ", "たかなわげーとうぇい", "Takanawa Gateway", 2, "JK"],
+        ["田町", "たまち", "Tamachi", 2, "JK A I"],
+        ["浜松町", "はままつちょう", "Hamamatsuchō", 2, "JK MO"],
+        ["新橋", "しんばし", "Shimbashi", 2, "JT JO G"],
+        ["有楽町", "ゆうらくちょう", "Yūrakuchō", 2, "JK Y"]
+    ].map(function (row, i) {
+        return {code: ("0" + (i + 1)).slice(-2), ja: row[0], kana: row[1], en: row[2],
+            minutes: row[3], transfers: row[4] ? row[4].split(" ") : []};
+    });
+    var LINES = {
+        JC: ["F15A22", "中央線快速", "Chūō Line"], JK: ["008ABD", "京浜東北線", "Keihin-Tōhoku Line"],
+        JT: ["EF7924", "東海道線", "Tōkaidō Line"], JB: ["D2A100", "中央・総武線", "Chūō-Sōbu Line"],
+        JU: ["EF7924", "宇都宮線・高崎線", "Utsunomiya / Takasaki Line"], JJ: ["008873", "常磐線", "Jōban Line"],
+        JA: ["008461", "埼京線", "Saikyō Line"], JS: ["D43538", "湘南新宿ライン", "Shōnan-Shinjuku Line"],
+        JO: ["145DA4", "横須賀線", "Yokosuka Line"], R: ["117EB7", "りんかい線", "Rinkai Line"],
+        G: ["ED8821", "銀座線", "Ginza Line"], H: ["737F89", "日比谷線", "Hibiya Line"],
+        E: ["AF1766", "大江戸線", "Ōedo Line"], KS: ["165493", "京成本線", "Keisei Main Line"],
+        C: ["009B75", "千代田線", "Chiyoda Line"], N: ["00988E", "南北線", "Namboku Line"],
+        I: ["007DC4", "三田線", "Mita Line"], SA: ["C44E86", "都電荒川線", "Toden Arakawa Line"],
+        M: ["D52035", "丸ノ内線", "Marunouchi Line"], T: ["008EBA", "東西線", "Tōzai Line"],
+        SS: ["1674AE", "西武新宿線", "Seibu Shinjuku Line"], F: ["986343", "副都心線", "Fukutoshin Line"],
+        MG: ["008BB0", "東急目黒線", "Tōkyū Meguro Line"], A: ["D44860", "浅草線", "Asakusa Line"],
+        IK: ["CE4286", "東急池上線", "Tōkyū Ikegami Line"], MO: ["126399", "東京モノレール", "Tokyo Monorail"],
+        Y: ["AA843D", "有楽町線", "Yūrakuchō Line"]
+    };
+    var PAGES = ["time", "next", "loop", "platform"];
+    var MODES = ["japanese", "english", "kana", "mixed"];
+    var GREEN = "#FF91D538", DARK = "#FF487919", RED = "#FFD41139", INK = "#FF162039";
+    var GRAY = "#FF687185", PALE = "#FFCBD2DF", PAPER = "#FFF5F7FC", WHITE = "#FFFFFFFF";
+    var WIDTH = 1280, HEIGHT = 720;
 
     function chooseRoute(seed) {
-        var random = seededRandom(seed);
-        return rotateRoute(STATIONS, Math.floor(random() * STATIONS.length));
-    }
-
-    function normalizeMode(mode) {
-        return mode === "japanese" || mode === "kana" ? mode : "english";
-    }
-
-    function normalizePage(page) {
-        return page === "loop" || page === "time" ? page : "next";
+        var state = ((Number(seed) || 1) >>> 0) * 1664525 + 1013904223;
+        var offset = Math.floor((state >>> 0) / 4294967296 * STATIONS.length);
+        return STATIONS.slice(offset).concat(STATIONS.slice(0, offset));
     }
 
     function stationName(station, mode) {
-        if (mode === "japanese") return station.ja;
-        if (mode === "kana") return station.kana;
-        return station.en;
+        return mode === "japanese" || mode === "mixed" ? station.ja : mode === "kana" ? station.kana : station.en;
     }
 
-    function fullStationName(station) {
-        return station.ja + " / " + station.en;
+    // Author in 1280 × 720 design units, then emit only bounded script_scene_v1 primitives.
+    function scene() {
+        var elements = [];
+        function rect(x, y, w, h, color) {
+            elements.push({type: "rect", x: x / WIDTH, y: y / HEIGHT, width: w / WIDTH,
+                height: h / HEIGHT, color: color});
+        }
+        function circle(x, y, r, color) {
+            elements.push({type: "ellipse", x: (x - r) / WIDTH, y: (y - r) / HEIGHT,
+                width: r * 2 / WIDTH, height: r * 2 / HEIGHT, color: color});
+        }
+        function line(x, y, x2, y2, width, color) {
+            elements.push({type: "line", x: x / WIDTH, y: y / HEIGHT, x2: x2 / WIDTH,
+                y2: y2 / HEIGHT, size: width / 4, color: color});
+        }
+        function text(x, y, size, value, width, color, align, weight, angle, vertical) {
+            elements.push({type: "text", x: x / WIDTH, y: y / HEIGHT, size: size / 36,
+                text: value, max_width: width / WIDTH, color: color || INK, align: align || "left",
+                bold: weight !== false, rotation: angle || 0, vertical: !!vertical});
+        }
+        function badge(x, y, side, code) {
+            var b = Math.max(3, side * 0.07);
+            rect(x, y, side, side, GREEN);
+            rect(x + b, y + b, side - 2 * b, side - 2 * b, WHITE);
+            text(x + side / 2, y + side * 0.10, side * 0.34, "JY", side * 0.8, INK, "center");
+            text(x + side / 2, y + side * 0.43, side * 0.47, code, side * 0.8, INK, "center");
+        }
+        // A square-ended stroke and a diamond form the nose without a polygon primitive.
+        function train(x, y, size, angle) {
+            var dx = Math.cos(angle), dy = Math.sin(angle);
+            var cx = x + dx * size * 0.15, cy = y + dy * size * 0.15;
+            function shape(radius, color) {
+                line(x - dx * radius, y - dy * radius, cx, cy, 2 * radius, color);
+                var u = (dx - dy) * radius / 2, v = (dy + dx) * radius / 2;
+                line(cx - u, cy - v, cx + u, cy + v, Math.SQRT2 * radius, color);
+            }
+            shape(size * 0.54, WHITE);
+            shape(size * 0.48, RED);
+            circle(x, y, size * 0.145, WHITE);
+        }
+        return {elements: elements, rect: rect, circle: circle, line: line, text: text, badge: badge, train: train};
     }
 
-    function addText(elements, x, y, size, color, value, align, rotation, vertical, bold) {
-        elements.push({
-            type: "text", x: x, y: y, size: size, color: color, text: value,
-            align: align || "left", rotation: rotation || 0, vertical: vertical === true,
-            bold: bold !== false
+    function direction(code) {
+        if (code < 5 || code >= 29) return ["上野・池袋", "Ueno", "Ikebukuro"];
+        if (code < 13) return ["池袋・新宿", "Ikebukuro", "Shinjuku"];
+        if (code < 17) return ["新宿・渋谷", "Shinjuku", "Shibuya"];
+        if (code < 20) return ["渋谷・品川", "Shibuya", "Shinagawa"];
+        if (code < 25) return ["品川・東京", "Shinagawa", "Tokyo"];
+        return ["東京・上野", "Tokyo", "Ueno"];
+    }
+
+    function header(s, station, next, mode, bound, clock) {
+        var en = mode === "english";
+        var bands = ["393E46", "343941", "30353D", "2D323A", "292E36", "252A32", "22272F", "1F242C", "1C2129", "191E26", "161B23", "131820"];
+        bands.forEach(function (color, i) { s.rect(0, i * 18, WIDTH, 18, "#FF" + color); });
+        s.rect(303, 0, 54, 216, GREEN);
+        if (en) {
+            s.text(18, 17, 32, "Bound for", 260, WHITE, "left", false);
+            s.text(18, 64, 51, bound[1] + " &", 269, WHITE);
+            s.text(18, 127, 51, bound[2], 269, WHITE);
+        } else {
+            s.text(14, 87, 54, bound[0], 275, WHITE);
+            s.text(278, 155, 37, "方面", 136, WHITE, "right");
+        }
+        s.text(376, 7, 42, next ? (en ? "Next" : mode === "kana" ? "つぎは" : "次は")
+            : (en ? "Now stopping at" : "ただいま"), 470, WHITE);
+        s.text(1078, 5, 48, clock, 170, WHITE, "right", false);
+        s.text(1253, 10, 34, en ? "Car No. 1" : "1 号車", 148, WHITE, "right");
+        var hub = {"01": "TYO", "03": "AKB", "05": "UEN", "07": "NPR", "13": "IKB",
+            "17": "SJK", "20": "SBY", "21": "EBS", "24": "OSK", "25": "SGW", "28": "HMC", "29": "SMB"}[station.code];
+        s.rect(379, 60, 120, 147, "#FF090D14");
+        if (hub) s.text(439, 60, 28, hub, 105, WHITE, "center");
+        s.badge(384, hub ? 90 : 78, 110, station.code);
+        s.text(886, 65, en ? 124 : 131, next ? "${next}" : "${current}", 720, WHITE, "center");
+    }
+
+    function transfers(s, station, en, x, y, width, step) {
+        var codes = station.transfers || [];
+        if (!codes.length) s.text(x, y, 27, en ? "No transfers" : "乗り換えはありません", width, GRAY);
+        codes.forEach(function (code, i) {
+            var entry = LINES[code], top = y + i * step;
+            s.rect(x, top, 37, 32, "#FF" + entry[0]);
+            s.text(x + 18.5, top + 3, 22, code, 33, WHITE, "center");
+            s.text(x + 49, top - 1, 29, entry[en ? 2 : 1], width - 49, INK, "left", false);
         });
     }
 
-    function verticalTextSize(value, normalSize) {
-        var length = String(value || "").length;
-        if (length >= 7) return 0.38;
-        if (length >= 5) return 0.44;
-        return normalSize;
-    }
-
-    function addLine(elements, x1, y1, x2, y2, size, color) {
-        elements.push({type: "line", x: x1, y: y1, x2: x2, y2: y2,
-            size: size, color: color});
-    }
-
-    function addEllipse(elements, centerX, centerY, radiusX, radiusY, color) {
-        elements.push({type: "ellipse", x: centerX - radiusX, y: centerY - radiusY,
-            width: radiusX * 2, height: radiusY * 2, color: color});
-    }
-
-    function addNode(elements, x, y, outer, inner, radius) {
-        var r = radius || 0.016;
-        addEllipse(elements, x, y, r, r * 1.55, outer);
-        addEllipse(elements, x, y, r * 0.62, r * 0.96, inner);
-    }
-
-    function addPolyline(elements, points, size, color) {
-        var i;
-        for (i = 1; i < points.length; i += 1) {
-            addLine(elements, points[i - 1][0], points[i - 1][1], points[i][0], points[i][1],
-                size, color);
+    function timePage(s, stop, minutes, mode) {
+        var en = mode === "english";
+        // Overlap successive tangents of a quarter ellipse, widening towards the viewer.
+        function point(t) {
+            var angle = t * Math.PI / 2;
+            return [784 * Math.sin(angle), HEIGHT - (HEIGHT - 216) * Math.cos(angle)];
         }
-    }
-
-    function quadraticPoints(start, control, end, segments) {
-        var points = [];
-        var i;
-        for (i = 0; i <= segments; i += 1) {
-            var t = i / segments;
-            var inverse = 1 - t;
-            points.push([
-                inverse * inverse * start[0] + 2 * inverse * t * control[0] + t * t * end[0],
-                inverse * inverse * start[1] + 2 * inverse * t * control[1] + t * t * end[1]
-            ]);
+        var band = "#FFC5CEE4", segments = 88;
+        for (var i = 0; i < segments; i++) {
+            var a = point(Math.max(0, i - 0.42) / segments), b = point((i + 1) / segments);
+            s.line(a[0], a[1], b[0], b[1], 9 + 117 * (i + 1) / segments, band);
         }
-        return points;
+        var depth = [0.86, 0.705, 0.57, 0.46, 0.35];
+        var labels = [[920, 565, 79], [816, 450, 64], [711, 363, 55], [598, 290, 48], [471, 226, 41]];
+        depth.forEach(function (t, n) {
+            var p = point(t), row = labels[n], station = stop(n), size = row[2];
+            if (n === 0) s.train(p[0], p[1], 88, -1.96);
+            else {
+                var r = 37 - 4 * n;
+                s.circle(p[0], p[1], r, WHITE);
+                s.text(p[0], p[1] - r * 0.69, r * 1.24, String(minutes(n)), r * 1.6, INK, "center");
+            }
+            s.badge(row[0], row[1], size, station.code);
+            var x = row[0] + size + 10, name = stationName(station, mode);
+            var available = 1260 - x;
+            // Keep the narrow foreground label legible instead of squeezing a whole long name.
+            var lines = [name];
+            if (n < 2 && name.indexOf(" ") > 0) lines = name.split(" ", 2);
+            else if (n < 2 && !en && name.length > 6) {
+                var split = mode === "kana" ? 4 : 2;
+                lines = [name.slice(0, split), name.slice(split)];
+            }
+            var fontSize = lines.length === 2 ? size * 0.51
+                : Math.min(size * 0.89, available / (name.length * (en ? 0.40 : 0.74)));
+            lines.forEach(function (line, i) {
+                var y = row[1] + (size - fontSize * lines.length) / 2 + i * fontSize;
+                s.text(x, y, fontSize, line, available, INK, "left", n === 0);
+            });
+        });
+        s.text(23, 343, 29, en ? "Transfer at" : "お乗り換え", 350, GRAY, "left", false);
+        s.text(23, 381, 36, en ? stop(0).en + " Station" : stop(0).ja + "駅", 410);
+        transfers(s, stop(0), en, 23, 446, 487, 49);
+        s.text(23, 676, 21, en ? "Estimated travel time in minutes, excluding transfers."
+            : "数字は所要時間（分）の目安です。乗換時間は含みません。", 660, GRAY, "left", false);
     }
 
-    function quadraticPoint(start, control, end, t) {
-        var inverse = 1 - t;
-        return [
-            inverse * inverse * start[0] + 2 * inverse * t * control[0] + t * t * end[0],
-            inverse * inverse * start[1] + 2 * inverse * t * control[1] + t * t * end[1]
-        ];
+    function vertical(s, x, bottom, height, name, size, color) {
+        size = Math.min(size, height / (name.length * 1.15));
+        s.text(x, bottom - name.length * size * 1.12, size, name.replace(/ー/g, "丨"),
+            size * 1.2, color, "center", true, 0, true);
     }
 
-    function addChevron(elements, x, y, direction) {
-        var dx = 0.013 * direction;
-        addLine(elements, x - dx, y - 0.023, x, y, 2.4, GREEN);
-        addLine(elements, x, y, x - dx, y + 0.023, 2.4, GREEN);
+    function nextPage(s, stop, minutes, mode) {
+        var en = mode === "english", i;
+        s.rect(24, 454, 480, 78, "#FF838DA3");
+        s.rect(504, 454, 752, 78, GREEN);
+        for (i = -3; i <= 4; i++) {
+            var x = 504 + 144 * i, station = stop(i), name = stationName(station, mode);
+            if (en) s.text(x - 16, 425, 35, name, 193, i < 0 ? GRAY : INK, "left", i >= 0, -62);
+            else vertical(s, x, 447, 213, name, 42, i < 0 ? GRAY : INK);
+            if (i < 0) s.circle(x, 493, 13, PALE);
+            else if (i === 0) s.train(x, 493, 78, 0);
+            else {
+                s.circle(x, 493, 31, WHITE);
+                s.text(x, 468, 44, String(minutes(i)), 52, INK, "center");
+            }
+            s.text(x, 540, 22, "JY " + station.code, 125, i < 0 ? GRAY : DARK, "center");
+            (station.transfers || []).forEach(function (code, j) {
+                var y = 574 + 30 * j, entry = LINES[code];
+                s.rect(x - 63, y, 26, 23, "#FF" + entry[0]);
+                s.text(x - 50, y + 1, 17, code, 24, WHITE, "center");
+                s.text(x - 31, y, 19, entry[en ? 2 : 1], 103, INK, "left", false);
+            });
+        }
+        s.text(1196, 474, 31, en ? "min" : "分", 78, INK, "center");
+        s.text(1250, 680, 20, en ? "Times are approximate. Transfer times not included."
+            : "数字は所要時間（分）の目安です。乗換時間は含みません。", 850, GRAY, "right", false);
     }
 
-    function headerElements(current, next, mode, page, clock) {
-        var showCurrent = mode !== "english" && (page === "loop" || page === "time");
-        var station = showCurrent ? current : next;
-        var binding = showCurrent ? "${current}" : "${next}";
-        var elements = [
-            {type: "rect", x: 0, y: 0, width: 1, height: 0.31, color: "#FF202120"},
-            {type: "rect", x: 0.238, y: 0, width: 0.043, height: 0.31, color: GREEN},
-            {type: "rect", x: 0.292, y: 0.105, width: 0.085, height: 0.168,
-                color: "#FF111411"},
-            {type: "rect", x: 0.299, y: 0.119, width: 0.071, height: 0.140,
-                color: GREEN},
-            {type: "rect", x: 0.306, y: 0.130, width: 0.057, height: 0.118,
-                color: "#FFF8F8F8"}
-        ];
-
-        if (mode === "english") {
-            addText(elements, 0.012, 0.052, 0.58, "#FFDCDCEB", "Bound for", "left", 0, false);
-            addText(elements, 0.012, 0.112, 0.82, "#FFFFFFFF", "Ueno &", "left", 0, false);
-            addText(elements, 0.012, 0.190, 0.82, "#FFFFFFFF", "Ikebukuro", "left", 0, false);
-            addText(elements, 0.292, 0.013, 0.76, "#FFDCDCEB", "Next", "left", 0, false);
+    function overview(s, route, current, mode) {
+        var loop = mode === "english", split = Math.ceil(route.length / 2);
+        var top = loop ? 423 : 431, bottom = loop ? 509 : 666;
+        var left = 101, right = 1179;
+        [top, bottom].forEach(function (y) { s.rect(left - 38, y - 13, right - left + 76, 26, GREEN); });
+        if (loop) {
+            [left - 38, right + 38].forEach(function (x) {
+                s.circle(x, 466, 56, GREEN);
+                s.circle(x, 466, 30, PAPER);
+                s.rect(x < 640 ? x : x - 56, 436, 56, 60, PAPER);
+            });
+            s.text(640, 445, 32, "Yamanote Line   •   Inner Loop", 790, DARK, "center");
         } else {
-            addText(elements, 0.015, 0.074, 0.90, "#FFFFFFFF", "上野・池袋", "left", 0, false);
-            addText(elements, 0.168, 0.217, 0.54, "#FFFFFFFF", "方面", "center", 0, false);
-            addText(elements, 0.292, 0.013, 0.73, "#FFDCDCEB",
-                showCurrent ? "ただいま" : mode === "kana" ? "つぎは" : "次は",
-                "left", 0, false);
+            [top, bottom].forEach(function (y) {
+                [1226, 1244].forEach(function (x) {
+                    s.line(x, y - 13, x + 13, y, 7, DARK);
+                    s.line(x + 13, y, x, y + 13, 7, DARK);
+                });
+            });
         }
-
-        addText(elements, 0.334, 0.135, 0.42, INK, "JY", "center", 0, false);
-        addText(elements, 0.334, 0.190, 0.56, INK, station.code, "center", 0, false);
-        addText(elements, 0.420, 0.074, mode === "english" ? 2.55 : 2.40,
-            "#FFFFFFFF", binding, "left", 0, false);
-        addText(elements, 0.865, 0.018, 0.85, "#FFDCDCF5", clock, "right", 0, false);
-        addText(elements, 0.905, 0.024, 0.38, "#FFDCDCEB",
-            mode === "english" ? "Car No." : "号車", "left", 0, false);
-        addText(elements, 0.982, 0.052, 0.95, "#FFFFFFFF", "11", "right", -8, false);
-        return elements;
-    }
-
-    function routeElements(route, nextIndex, mode) {
-        var elements = [];
-        var visible = 8;
-        var left = 0.07;
-        var right = 0.94;
-        var routeY = 0.67;
-        var spacing = (right - left) / (visible - 1);
-        var i;
-        addLine(elements, left, routeY, right, routeY, 7.0, GREEN);
-        for (i = 0; i < visible; i += 1) {
-            var index = (nextIndex - 2 + i + route.length) % route.length;
-            var x = left + spacing * i;
-            var current = index === (nextIndex - 1 + route.length) % route.length;
-            var next = index === nextIndex % route.length;
-            addNode(elements, x, routeY, current ? RED : GREEN,
-                next ? YELLOW : "#FFF6F6F6", 0.017);
-            addText(elements, x, 0.46, 0.54, current ? "#FF777777" : INK,
-                stationName(route[index], mode), "center", mode === "english" ? -48 : 0,
-                mode !== "english");
-            addText(elements, x, 0.735, 0.38, "#FF3B4A50", "JY" + route[index].code,
-                "center", 0, false);
-        }
-        addText(elements, 0.50, 0.88, 0.55, "#FF4A575D",
-            mode === "english" ? "Next stop route guidance" : "次駅案内", "center", 0, false);
-        return elements;
-    }
-
-    function japaneseDoubleRowElements(route, nextIndex, mode) {
-        var elements = [];
-        var top = [];
-        var bottom = [0];
-        var i;
-        for (i = 15; i >= 1; i -= 1) top.push(i);
-        for (i = route.length - 1; i >= 16; i -= 1) bottom.push(i);
-
-        function drawRow(indexes, y, labelY) {
-            var j;
-            addLine(elements, 0.045, y, 0.955, y, 10.0, GREEN);
-            addChevron(elements, 0.035, y, 1);
-            addChevron(elements, 0.047, y, 1);
-            addChevron(elements, 0.965, y, -1);
-            addChevron(elements, 0.953, y, -1);
-            for (j = 0; j < indexes.length; j += 1) {
-                var index = indexes[j];
-                var x = indexes.length <= 1 ? 0.5 : 0.095 + 0.81 * j / (indexes.length - 1);
-                var current = index === (nextIndex - 1 + route.length) % route.length;
-                var next = index === nextIndex % route.length;
-                addNode(elements, x, y, current ? RED : GREEN,
-                    next ? YELLOW : "#FFEFEFEF", 0.015);
-                var rowName = stationName(route[index], mode);
-                addText(elements, x, labelY, verticalTextSize(rowName, 0.56), INK, rowName,
-                    "center", 0, true);
+        route.forEach(function (station, i) {
+            var first = i < split, reverse = loop && !first;
+            var col = first ? i : reverse ? route.length - i - 1 : i - split;
+            var x = left + (right - left) * col / ((first ? split : route.length - split) - 1);
+            var y = first ? top : bottom, name = mode === "kana" ? station.kana : station.ja;
+            if (i === current) s.train(x, y, 43, reverse ? Math.PI : 0);
+            else {
+                s.circle(x, y, 12, DARK);
+                s.circle(x, y, 8, WHITE);
             }
-        }
-
-        drawRow(top, 0.57, 0.36);
-        drawRow(bottom, 0.88, 0.66);
-        return elements;
+            var limit = reverse ? 166 : 173;
+            var size = Math.min(40, limit / (name.length * 1.15));
+            vertical(s, x, reverse ? y + 29 + name.length * size * 1.12 : y - 24,
+                limit, name, size, i === current ? RED : INK);
+        });
     }
 
-    function stadiumPoints() {
-        var points = [[0.10, 0.58], [0.90, 0.58]];
-        var steps = 5;
-        var i;
-        for (i = 1; i <= steps; i += 1) {
-            var rightAngle = -Math.PI / 2 + Math.PI * i / steps;
-            points.push([0.90 + Math.cos(rightAngle) * 0.065,
-                0.68 + Math.sin(rightAngle) * 0.10]);
-        }
-        points.push([0.10, 0.78]);
-        for (i = 1; i <= steps; i += 1) {
-            var leftAngle = Math.PI / 2 + Math.PI * i / steps;
-            points.push([0.10 + Math.cos(leftAngle) * 0.065,
-                0.68 + Math.sin(leftAngle) * 0.10]);
-        }
-        points.push([0.10, 0.58]);
-        return points;
-    }
-
-    function englishLoopElements(route, nextIndex) {
-        var elements = [];
-        var top = [];
-        var bottom = [0];
-        var i;
-        for (i = 15; i >= 1; i -= 1) top.push(i);
-        for (i = route.length - 1; i >= 16; i -= 1) bottom.push(i);
-        addPolyline(elements, stadiumPoints(), 23.0, GREEN);
-
-        function drawRow(indexes, y, labelY, topRow) {
-            var j;
-            for (j = 0; j < indexes.length; j += 1) {
-                var index = indexes[j];
-                var x = topRow ? 0.10 + 0.80 * j / (indexes.length - 1)
-                    : 0.90 - 0.80 * j / (indexes.length - 1);
-                var current = index === (nextIndex - 1 + route.length) % route.length;
-                var next = index === nextIndex % route.length;
-                addNode(elements, x, y, current ? RED : GREEN,
-                    next ? YELLOW : "#FFEDEDED", 0.013);
-                addText(elements, x, labelY, verticalTextSize(route[index].ja, 0.55), INK,
-                    route[index].ja,
-                    "center", 0, true);
-                if (topRow) {
-                    var minutes = ((index - nextIndex + route.length) % route.length + 1) * 2;
-                    addText(elements, x, y - 0.022, 0.43, INK,
-                        String(minutes), "center", 0, false);
-                }
+    function facility(s, x, kind) {
+        s.rect(x - 32, 317, 64, 64, WHITE);
+        s.rect(x - 29, 320, 58, 58, INK);
+        if (kind === "lift") {
+            [-10, 10].forEach(function (d) {
+                var y = d < 0 ? 334 : 364;
+                s.line(x + d, 333, x + d, 365, 4, WHITE);
+                s.line(x + d - 7, y - d, x + d, y, 4, WHITE);
+                s.line(x + d + 7, y - d, x + d, y, 4, WHITE);
+            });
+        } else if (kind === "stairs") {
+            for (var i = 0; i < 4; i++) {
+                s.rect(x - 20 + 10 * i, 359 - i * 10, 10, 6 + i * 10, WHITE);
             }
+        } else {
+            s.line(x - 21, 364, x - 9, 364, 7, WHITE);
+            s.line(x - 10, 365, x + 11, 341, 7, WHITE);
+            s.line(x + 9, 342, x + 21, 342, 7, WHITE);
+            s.circle(x - 4, 335, 5, WHITE);
+            s.rect(x - 7, 342, 6, 13, WHITE);
         }
-
-        drawRow(top, 0.58, 0.34, true);
-        drawRow(bottom, 0.78, 0.815, false);
-        addText(elements, 0.173, 0.592, 0.26, INK, "(min)", "left", 0, false);
-        return elements;
     }
 
-    function loopOverviewElements(route, nextIndex, mode) {
-        return mode === "english" ? englishLoopElements(route, nextIndex)
-            : japaneseDoubleRowElements(route, nextIndex, mode);
-    }
-
-    function travelTimeElements(route, nextIndex, mode) {
-        var elements = [];
-        var currentIndex = (nextIndex - 1 + route.length) % route.length;
-        var current = route[currentIndex];
-        /* Centreline begins below the header; the thick stroke touches, but does not cover, it. */
-        var start = [0.0, 0.40];
-        var control = [0.54, 0.45];
-        var end = [0.70, 1.0];
-        var curve = quadraticPoints(start, control, end, 14);
-        var transferNames = mode === "english"
-            ? ["Tohoku / Joetsu Shinkansen", "Chuo Line", "Keihin-Tohoku Line",
-                "Subway connection", "Local bus"]
-            : ["東北・山形・秋田・北海道新幹線", "東海道・山陽新幹線", "中央線",
-                "京浜東北線", "地下鉄線"];
-        var transferColors = ["#FF24A34B", "#FF277EC1", "#FFF28A00", "#FF02A7C8", "#FFE83E8C"];
-        var i;
-
-        addText(elements, 0.025, 0.48, 0.65, INK,
-            mode === "english" ? current.en + " Station" : current.ja + "駅", "left", 0, false);
-        addText(elements, 0.025, 0.545, 0.49, "#FF333333",
-            mode === "english" ? "Transfer information" : "乗換のご案内", "left", 0, false);
-        for (i = 0; i < transferNames.length; i += 1) {
-            addEllipse(elements, 0.040, 0.625 + i * 0.058, 0.013, 0.022, transferColors[i]);
-            addText(elements, 0.040, 0.610 + i * 0.058, 0.30, "#FFFFFFFF",
-                String(i + 1), "center", 0, false);
-            addText(elements, 0.060, 0.608 + i * 0.058, 0.44, INK,
-                transferNames[i], "left", 0, false);
+    function platformPage(s, station, en) {
+        // Conceptual platform; not station-specific wayfinding data.
+        s.rect(33, 291, 1214, 126, "#FFD3DAE6");
+        ["South Gate", "North Gate"].forEach(function (label, i) {
+            var x = 74 + i * 618;
+            s.rect(x, 238, 514, 63, "#FFFFC33A");
+            s.text(x + 257, 245, 39, en ? label : (i ? "北改札口" : "南改札口"), 484, INK, "center");
+        });
+        facility(s, 180, "lift"); facility(s, 331, "stairs"); facility(s, 484, "escalator");
+        facility(s, 812, "escalator"); facility(s, 991, "stairs"); facility(s, 1112, "lift");
+        s.rect(33, 398, 1214, 9, "#FFFFBB23");
+        s.rect(33, 417, 1214, 84, INK);
+        for (var i = 0; i < 11; i++) {
+            var x = 36 + i * 110;
+            s.rect(x, 420, 105, 77, i === 10 ? RED : WHITE);
+            s.rect(x, 420, 105, 9, GREEN);
+            s.text(x + 52, 430, 53, String(11 - i), 93, i === 10 ? WHITE : INK, "center");
         }
-
-        addPolyline(elements, curve, 58.0, GREEN_DARK);
-        addPolyline(elements, curve, 46.0, GREEN);
-        for (i = 0; i < 4; i += 1) {
-            var t = 0.38 + i * 0.145;
-            var point = quadraticPoint(start, control, end, t);
-            var stationIndex = (nextIndex + 3 - i) % route.length;
-            var station = route[stationIndex];
-            addEllipse(elements, point[0], point[1], 0.023, 0.041, "#FFF7F7F7");
-            addText(elements, point[0], point[1] - 0.022, 0.61, INK,
-                String(8 - i * 2), "center", 0, false);
-            addText(elements, point[0] + 0.035, point[1] - 0.045, 0.82, INK,
-                stationName(station, mode), "left", 0, false);
-            addText(elements, point[0] + 0.010, point[1] - 0.073, 0.31, GREEN_DARK,
-                "JY" + station.code, "left", 0, false);
-        }
-
-        addEllipse(elements, 0.66, 0.94, 0.040, 0.066, "#FFFFFFFF");
-        addEllipse(elements, 0.66, 0.94, 0.033, 0.055, RED);
-        addEllipse(elements, 0.66, 0.94, 0.013, 0.022, "#FFF7F7F7");
-        addText(elements, 0.79, 0.78, mode === "english" ? 1.62 : 1.72, INK,
-            stationName(current, mode), "center", 0, false);
-        addText(elements, 0.990, 0.962, 0.22, "#FF333333",
-            mode === "english" ? "Times are estimates." : "所要時間は目安です。",
-            "right", 0, false);
-        return elements;
+        s.text(34, 529, 34, en ? "Transfer at" : "お乗り換え", 255, GRAY);
+        s.text(34, 575, 45, en ? station.en : station.ja, 316);
+        transfers(s, station, en, 388, 525, 748, 48);
+        s.text(1244, 678, 22, en ? "Illustrative platform only • Not for navigation"
+            : "ホーム設備・改札の位置はイメージです。", 870, GRAY, "right");
     }
 
     function createTemplateFromRoute(route, nextIndex, seed, mode, page) {
-        var safeRoute = route && route.length >= 16 ? route : STATIONS;
-        var safeMode = normalizeMode(mode);
-        var safePage = normalizePage(page);
-        var safeIndex = Math.max(1, Math.min(Number(nextIndex) || 1, safeRoute.length - 1));
-        var current = safeRoute[safeIndex - 1];
-        var next = safeRoute[safeIndex];
-        var clockMinute = 5 + safeIndex;
-        var clock = "00:" + (clockMinute < 10 ? "0" : "") + clockMinute;
-        var body = safePage === "loop" ? loopOverviewElements(safeRoute, safeIndex, safeMode)
-            : safePage === "time" ? travelTimeElements(safeRoute, safeIndex, safeMode)
-            : routeElements(safeRoute, safeIndex, safeMode);
-        var elements = [{type: "rect", x: 0, y: 0.31, width: 1, height: 0.69,
-            color: PAPER}].concat(headerElements(current, next, safeMode, safePage, clock), body);
-
+        if (!route || route.length < 16) route = STATIONS;
+        if (MODES.indexOf(mode) < 0) mode = "english";
+        if (PAGES.indexOf(page) < 0) page = "next";
+        var index = isFinite(nextIndex) ? Math.floor(Number(nextIndex)) || 1 : 1;
+        var current = ((index - 1) % route.length + route.length) % route.length;
+        function stop(delta) { return route[(current + delta + route.length) % route.length]; }
+        function minutes(count) {
+            var total = 0;
+            for (var n = 0; n < count; n++) total += stop(n).minutes || 2;
+            return total;
+        }
+        var next = page === "next" || page === "platform";
+        var bound = direction(Number(stop(0).code));
+        var clock = 14 * 60 + 48; // base of the demo timetable
+        for (var j = 0; j < STATIONS.length && j < Number(stop(0).code) - 1; j++) clock += STATIONS[j].minutes;
+        var s = scene();
+        s.rect(0, 0, WIDTH, HEIGHT, PAPER);
+        var bodyMode = mode === "mixed" ? "english" : mode;
+        if (page === "time") timePage(s, stop, minutes, bodyMode);
+        else if (page === "next") nextPage(s, stop, minutes, bodyMode);
+        else if (page === "loop") overview(s, route, current, bodyMode);
+        else platformPage(s, stop(1), bodyMode === "english");
+        header(s, stop(next ? 1 : 0), next, mode, bound, Math.floor(clock / 60) + ":" + ("0" + clock % 60).slice(-2));
         return {
-            id: "jr_east_yamanote_lcd_reconstruction",
-            name: "Yamanote-inspired LCD reconstruction",
-            layout: "script_scene_v1",
-            background_color: PAPER,
-            text_color: "#FF1F2427",
-            accent_color: GREEN,
-            elements: elements,
-            traffic: {
-                line: "JY Yamanote Line Demo",
-                destination: "Ueno / Ikebukuro",
-                current: stationName(current, safeMode),
-                next: stationName(next, safeMode),
-                eta: "2 min",
-                status: "On time"
-            },
-            demo: {
-                source_segment: "Tokyo-Ueno layout study plus Meguro-Shinjuku reference segment",
-                seed: Number(seed) || 20260726,
-                mode: safeMode,
-                page: safePage,
-                next_index: safeIndex,
-                stations: safeRoute
-            }
+            id: "jr_east_yamanote_lcd_reconstruction", name: "JY · E235 / " + page + " / " + mode,
+            layout: "script_scene_v1", scene_profile: "jr_east_lcd_v1",
+            background_color: PAPER, text_color: INK, accent_color: GREEN,
+            elements: s.elements,
+            traffic: {line: "JY Yamanote Line Demo", destination: mode === "english" ? bound[1] + " / " + bound[2] : bound[0],
+                current: stationName(stop(0), mode), next: stationName(stop(1), mode),
+                eta: minutes(1) + " min", status: "On time"},
+            demo: {seed: Number(seed) || 20260726, mode: mode, page: page, next_index: current + 1, stations: route}
         };
     }
 
     function createTemplate(seed) {
-        return createTemplateFromRoute(STATIONS, 1, seed, "english", "loop");
+        return createTemplateFromRoute(STATIONS, 24, seed, "mixed", "time");
     }
 
-    return {
-        allStations: STATIONS,
-        chooseRoute: chooseRoute,
-        createTemplate: createTemplate,
-        createTemplateFromRoute: createTemplateFromRoute,
-        fullStationName: fullStationName,
-        stationName: stationName
-    };
+    return {allStations: STATIONS, pages: PAGES, modes: MODES, chooseRoute: chooseRoute,
+        createTemplate: createTemplate, createTemplateFromRoute: createTemplateFromRoute,
+        fullStationName: function (s) { return s.ja + " / " + s.en; }, stationName: stationName};
 }());
 
-/* MineScreen import entry point: deterministic, full-line English overview. */
 function generate() {
-    return JrEastLcdDemo.createTemplateFromRoute(
-        JrEastLcdDemo.allStations, 1, 20260726, "english", "loop");
+    return JrEastLcdDemo.createTemplate(20260726);
 }
 
-if (typeof module === "object" && module && module.exports) {
-    module.exports = JrEastLcdDemo;
-}
+if (typeof module === "object" && module && module.exports) module.exports = JrEastLcdDemo;

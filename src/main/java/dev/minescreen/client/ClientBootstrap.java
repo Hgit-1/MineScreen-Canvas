@@ -11,6 +11,8 @@ public final class ClientBootstrap {
     }
 
     public static void register(IEventBus modBus, ModContainer modContainer) {
+        modBus.addListener((net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent event) ->
+                event.register(ClientInput.OPEN_SCREEN));
         modBus.addListener(ScreenTextureManager::onClientSetup);
         modBus.addListener(ClientEvents::onRegisterRenderers);
         modContainer.registerExtensionPoint(IConfigScreenFactory.class,

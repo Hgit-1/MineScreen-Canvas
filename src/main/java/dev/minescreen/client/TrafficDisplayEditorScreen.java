@@ -1,16 +1,12 @@
 package dev.minescreen.client;
 
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-import org.lwjgl.PointerBuffer;
 import org.lwjgl.glfw.GLFW;
-import org.lwjgl.system.MemoryStack;
-import org.lwjgl.util.tinyfd.TinyFileDialogs;
 
 import dev.minescreen.TextDisplayAnimation;
 import dev.minescreen.TextDisplayBlockEntity;
@@ -18,85 +14,67 @@ import dev.minescreen.MineScreenConfig;
 import dev.minescreen.DisplayBackMode;
 import dev.minescreen.StationDisplayMode;
 import dev.minescreen.TrafficDisplayRole;
-import dev.minescreen.client.ui.MineScreenUiRegistry;
 import dev.minescreen.client.compat.MovingStructureCompat;
 import dev.minescreen.client.traffic.CreateTrainScheduleService;
 import dev.minescreen.client.traffic.TrafficImportResult;
+import dev.minescreen.client.traffic.JrLcdStyle;
 import dev.minescreen.client.traffic.TrafficTemplateRepository;
 import dev.minescreen.client.traffic.TrafficStationLocator;
 import dev.minescreen.network.TrafficDisplayUpdatePayload;
 import dev.minescreen.network.MovingTrafficDisplayUpdatePayload;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.network.PacketDistributor;
 
-/**
- * Task-oriented traffic editor.
- *
- * <p>The first page deliberately contains everything required to make a platform board work:
- * choose its purpose, bind the physical Create station, and choose/import the visual template.
- * Manual fallback text and rarely used route/style overrides live on later pages. This order is
- * important because a user should not need to understand MineScreen's stored fields before they
- * can configure a working departure board.</p>
- */
-public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
-    private static final int PANEL_HEIGHT = 292;
+/** Manual content, station binding and the LCD picker share the main page. */
+public final class TrafficDisplayEditorScreen extends LcdEditorScreen {
+    private static final int[] SCAN_RADIUS_STEPS = {32, 64, 128, 256, 512};
+    private MineScreenButton scanRadiusButton;
+    private MineScreenButton hideSuffixButton;
+    private MineScreenEditBox quickLineColors;
+    private MineScreenEditBox track;
+    private MineScreenButton trackSide;
+    private boolean trackRight;
+    private boolean hideStationSuffix;
     private final TextDisplayBlockEntity initial;
     private final net.minecraft.core.BlockPos pos;
     private final boolean backSide;
     private final int movingEntityId;
     private final String initialTemplateId;
+    private final MelbourneLine initialLine;
     private final String initialOverlayTemplateId;
     private MineScreenEditBox line;
-    private MineScreenEditBox quickLineName;
-    private MineScreenEditBox quickLineColors;
     private MineScreenEditBox destination;
     private MineScreenEditBox current;
     private MineScreenEditBox next;
     private MineScreenEditBox eta;
     private MineScreenEditBox status;
-    private MineScreenEditBox template;
-    private MineScreenEditBox overlayTemplate;
     private MineScreenEditBox textColor;
     private MineScreenEditBox backgroundColor;
     private MineScreenEditBox trainType;
     private MineScreenEditBox mapTemplate;
     private MineScreenEditBox stationBinding;
     private MineScreenEditBox stationTurnaround;
-    private Button animationButton;
-    private Button fontButton;
-    private Button hideSuffixButton;
-    private Button importButton;
-    private Button importOverlayButton;
-    private Button clearOverlayButton;
-    private Button stationAliasButton;
-    private Button backModeButton;
-    private Button routeTabButton;
-    private Button styleTabButton;
-    private Button stationTabButton;
-    private Button manualModeButton;
-    private Button nextModeButton;
-    private Button mapModeButton;
-    private Button bindStationButton;
-    private Button clearBindingButton;
-    private Button scanRadiusButton;
-    private Button roleButton;
-    private static final int[] SCAN_RADIUS_STEPS = {32, 64, 128, 256, 512};
+    private MineScreenButton animationButton;
+    private MineScreenButton fontButton;
+    private MineScreenButton backModeButton;
+    private MineScreenButton manualModeButton;
+    private MineScreenButton nextModeButton;
+    private MineScreenButton mapModeButton;
+    private MineScreenButton bindStationButton;
+    private MineScreenButton clearBindingButton;
+    private MineScreenButton roleButton;
     private TextDisplayAnimation animation;
     private int fontSize;
     private DisplayBackMode backMode;
     private StationDisplayMode stationMode;
     private TrafficDisplayRole trafficRole;
-    private boolean hideStationSuffix;
-    private int page;
-    private int left;
-    private int top;
-    private int panelWidth;
-    private Component error = Component.empty();
-    private int messageColor = 0xFFFF6B6B;
+    private boolean advanced;
+    private MineScreenButton advancedButton;
+    private MineScreenButton exampleButton;
+    private LcdBoard.Data beforeExample;
+    private StationDisplayMode platformMode;
     private List<StationSuggestion> stationSuggestions = List.of();
     private int selectedSuggestion;
     private MineScreenEditBox suggestionTarget;
@@ -113,6 +91,7 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
             int movingEntityId) {
         super(Component.translatable("screen.minescreen.traffic.title"));
         initial = display;
+        hideStationSuffix = display.hideStationSuffix(backSide);
         pos = display.getBlockPos().immutable();
         this.backSide = backSide;
         this.movingEntityId = movingEntityId;
@@ -121,9 +100,10 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
         backMode = display.backMode();
         stationMode = display.stationMode(backSide);
         trafficRole = movingEntityId >= 0 ? TrafficDisplayRole.ONBOARD : display.trafficRole();
-        hideStationSuffix = display.hideStationSuffix(backSide);
+        platformMode = stationMode;
         boolean legacyTextMode = stationMode == StationDisplayMode.TEXT_SEQUENCE;
         initialTemplateId = legacyTextMode ? "builtin_transit" : display.templateId(backSide);
+        initialLine = MelbourneLine.parse(display.trafficLine(backSide), melbourneTemplate(initialTemplateId));
         initialOverlayTemplateId = legacyTextMode ? display.templateId(backSide)
                 : display.overlayTemplateId(backSide);
         if (legacyTextMode) {
@@ -141,137 +121,107 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
 
     @Override
     protected void init() {
-        configureResponsiveLayout(692, 304);
-        panelWidth = Math.min(680, layoutWidth() - 12);
-        left = (layoutWidth() - panelWidth) / 2;
-        top = (layoutHeight() - PANEL_HEIGHT) / 2;
-        int inner = panelWidth - 32;
-        int half = (inner - 8) / 2;
-        int contentTop = top + 79;
-        String rawLine = initial.trafficLine(backSide);
-        String initialCleanLine = extractCleanLineNames(rawLine);
-        String initialLineColors = extractLineColors(rawLine, initial.trafficStatus(backSide),
-                initial.textColor(backSide));
-        line = field(left + 16, contentTop, half, "screen.minescreen.traffic.line",
-                initialCleanLine);
-        quickLineName = field(left + 16, contentTop + 106, half,
-                "screen.minescreen.traffic.quick_line_name", initialCleanLine);
-        quickLineColors = field(left + 24 + half, contentTop + 106, half,
-                "screen.minescreen.traffic.quick_line_colors", initialLineColors);
-        quickLineName.setResponder(val -> {
-            if (line != null && !line.getValue().equals(val)) {
-                line.setValue(val);
-            }
+        initPanel();
+        manualModeButton = button(Component.translatable(TRAFFIC + "mode_manual"), 14, 40, 96,
+                () -> selectStationMode(StationDisplayMode.MANUAL));
+        nextModeButton = button(Component.translatable(TRAFFIC + "mode_next"), 114, 40, 96,
+                () -> selectStationMode(StationDisplayMode.STATION_NEXT));
+        mapModeButton = button(Component.translatable(TRAFFIC + "mode_map"), 214, 40, 96,
+                () -> selectStationMode(StationDisplayMode.STATION_MAP));
+        var sign = JrLcdStyle.find(initialTemplateId) == null ? new JrPlatformBoard.Sign(initialLine.names(), "", false)
+                : JrPlatformBoard.Sign.decode(initialLine.names());
+        line = entry(line, 14, 78, "line", sign.line());
+        if (track == null) trackRight = sign.right();
+        track = field(track, 14, 185, 54, LCD + "jr.track", sign.number());
+        track.setMaxLength(4);
+        track.setFilter(value -> value.matches("[0-9]{0,3}[A-Za-z]?"));
+        track.setHint(Component.translatable(LCD + "automatic"));
+        trackSide = button(trackSideLabel(), 72, 184, 75, () -> {
+            trackRight = !trackRight;
+            trackSide.setMessage(trackSideLabel());
         });
-        line.setResponder(val -> {
-            if (quickLineName != null && !quickLineName.getValue().equals(val)) {
-                quickLineName.setValue(val);
-            }
-        });
-        destination = field(left + 24 + half, contentTop, half,
-                "screen.minescreen.traffic.destination", initial.trafficDestination(backSide));
-        current = field(left + 16, contentTop + 34, half, "screen.minescreen.traffic.current",
-                initial.trafficCurrentStop(backSide));
-        next = field(left + 24 + half, contentTop + 34, half, "screen.minescreen.traffic.next",
-                initial.trafficNextStop(backSide));
-        eta = field(left + 16, contentTop + 68, half, "screen.minescreen.traffic.eta",
-                initial.trafficEta(backSide));
-        status = field(left + 24 + half, contentTop + 68, half, "screen.minescreen.traffic.status",
-                initial.trafficStatus(backSide));
-        template = field(left + 16, contentTop + 72, inner - 174,
-                "screen.minescreen.traffic.template",
-                initialTemplateId);
-        importButton = addRenderableWidget(MineScreenButton.create(
-                Component.translatable("screen.minescreen.traffic.import_short"),
-                button -> importTemplate(), left + panelWidth - 182, contentTop + 72, 80, 18));
-        stationAliasButton = addRenderableWidget(MineScreenButton.create(
-                Component.translatable("screen.minescreen.station_alias.short"),
-                button -> openStationAliases(), left + panelWidth - 98, contentTop + 72, 82, 18));
-
-        overlayTemplate = field(left + 16, contentTop + 106, inner - 174,
-                "screen.minescreen.traffic.overlay_template", initialOverlayTemplateId);
-        overlayTemplate.setEditable(false);
-        importOverlayButton = addRenderableWidget(MineScreenButton.create(
-                Component.translatable("screen.minescreen.traffic.import_txt"),
-                button -> importOverlay(), left + panelWidth - 182, contentTop + 106, 80, 18));
-        clearOverlayButton = addRenderableWidget(MineScreenButton.create(
-                Component.translatable("screen.minescreen.traffic.clear_overlay"),
-                button -> clearOverlay(), left + panelWidth - 98, contentTop + 106, 82, 18));
-
-        int modeWidth = (inner - 8) / 3;
-        manualModeButton = addRenderableWidget(MineScreenButton.create(Component.empty(),
-                button -> selectStationMode(StationDisplayMode.MANUAL), left + 16, contentTop,
-                modeWidth, 20));
-        nextModeButton = addRenderableWidget(MineScreenButton.create(Component.empty(),
-                button -> selectStationMode(StationDisplayMode.STATION_NEXT),
-                left + 20 + modeWidth, contentTop, modeWidth, 20));
-        mapModeButton = addRenderableWidget(MineScreenButton.create(Component.empty(),
-                button -> selectStationMode(StationDisplayMode.STATION_MAP),
-                left + 24 + modeWidth * 2, contentTop, inner - modeWidth * 2 - 8, 20));
-        stationBinding = field(left + 16, contentTop + 38, inner - 360,
-                "screen.minescreen.traffic.station_binding", initial.stationBindingName(backSide));
-        bindStationButton = addRenderableWidget(MineScreenButton.create(
-                Component.translatable("screen.minescreen.traffic.scan_bind"),
-                button -> bindNearestStation(), left + panelWidth - 368, contentTop + 38, 166, 18));
-        clearBindingButton = addRenderableWidget(MineScreenButton.create(
-                Component.translatable("screen.minescreen.traffic.clear_binding"),
-                button -> clearStationBinding(), left + panelWidth - 198, contentTop + 38, 86, 18));
-        scanRadiusButton = addRenderableWidget(MineScreenButton.create(
-                scanRadiusLabel(),
-                button -> cycleScanRadius(), left + panelWidth - 108, contentTop + 38, 92, 18));
-        stationTurnaround = field(left + 24 + half, contentTop + 68, half,
-                "screen.minescreen.traffic.station_turnaround",
+        quickLineColors = field(quickLineColors, 164, 148, 146, LCD + "line_colors", initialLine.colors());
+        quickLineColors.setHint(Component.literal("#279FD5, #008542"));
+        destination = entry(destination, 164, 78, "destination", initial.trafficDestination(backSide));
+        current = entry(current, 14, 113, "current", initial.trafficCurrentStop(backSide));
+        next = entry(next, 164, 113, "next", initial.trafficNextStop(backSide));
+        eta = entry(eta, 14, 148, "eta", initial.trafficEta(backSide));
+        String savedStatus = initial.trafficStatus(backSide);
+        var info = JrLcdStyle.find(initialTemplateId) == null ? new JrTransfers(savedStatus, "")
+                : JrTransfers.decode(savedStatus);
+        status = entry(status, 164, 148, "status", info.notice());
+        initTransfers(14, 185, 296, info.routes());
+        stationBinding = field(stationBinding, 14, 78, 296, TRAFFIC + "station_binding",
+                initial.stationBindingName(backSide));
+        stationBinding.setHint(fieldHint(TRAFFIC + "station_binding"));
+        bindStationButton = button(Component.translatable(TRAFFIC + "scan_bind"), 14, 101, 126,
+                this::bindNearestStation);
+        scanRadiusButton = button(scanRadiusLabel(), 144, 101, 96, this::cycleScanRadius);
+        clearBindingButton = button(Component.translatable(LCD + "clear"), 244, 101, 66,
+                this::clearStationBinding);
+        trainType = entry(trainType, 14, 148, "station_train_type", initial.stationTrainType(backSide));
+        stationTurnaround = entry(stationTurnaround, 164, 148, "station_turnaround",
                 initial.stationTurnaroundName(backSide));
-        trainType = field(left + 16, contentTop + 68, half,
-                "screen.minescreen.traffic.station_train_type", initial.stationTrainType(backSide));
-        mapTemplate = field(left + 16, contentTop + 102, inner,
-                "screen.minescreen.traffic.station_map_template", initial.stationMapTemplateId(backSide));
-        textColor = field(left + 16, contentTop, half,
-                "screen.minescreen.text_display.text_color", colorString(initial.textColor(backSide)));
-        backgroundColor = field(left + 24 + half, contentTop, half,
-                "screen.minescreen.text_display.background_color",
-                colorString(initial.backgroundColor(backSide)));
-        int advBtnW = (inner - 8) / 3;
-        animationButton = addRenderableWidget(MineScreenButton.create(animationLabel(),
-                button -> cycleAnimation(), left + 16, contentTop + 34, advBtnW, 20));
-        fontButton = addRenderableWidget(MineScreenButton.create(fontLabel(),
-                button -> cycleFontSize(), left + 20 + advBtnW, contentTop + 34, advBtnW, 20));
-        hideSuffixButton = addRenderableWidget(MineScreenButton.create(hideSuffixLabel(),
-                button -> toggleHideSuffix(), left + 24 + advBtnW * 2, contentTop + 34,
-                inner - advBtnW * 2 - 8, 20));
-
-        int tabWidth = (inner - 8) / 3;
-        routeTabButton = addRenderableWidget(MineScreenButton.create(Component.empty(),
-                button -> selectPage(0), left + 16, top + 40, tabWidth, 20));
-        styleTabButton = addRenderableWidget(MineScreenButton.create(Component.empty(),
-                button -> selectPage(1), left + 20 + tabWidth, top + 40, tabWidth, 20));
-        stationTabButton = addRenderableWidget(MineScreenButton.create(Component.empty(),
-                button -> selectPage(2), left + 24 + tabWidth * 2, top + 40,
-                inner - tabWidth * 2 - 8, 20));
-        addRenderableWidget(MineScreenButton.create(
-                Component.translatable("screen.minescreen.traffic.save_apply"),
-                button -> save(true), left + 16, top + 260, half, 20));
-        addRenderableWidget(MineScreenButton.create(Component.translatable("gui.cancel"),
-                button -> onClose(), left + 24 + half, top + 260, half, 20));
-        backModeButton = addRenderableWidget(MineScreenButton.create(backModeLabel(),
-                button -> cycleBackMode(), left + panelWidth - 158, top + 7, 144, 20));
-        backModeButton.visible = backModeButton.active = !backSide;
-        roleButton = addRenderableWidget(MineScreenButton.create(roleLabel(),
-                button -> cycleTrafficRole(), left + panelWidth - 318, top + 7, 152, 20));
+        mapTemplate = field(mapTemplate, 14, 148, 296, TRAFFIC + "station_map_template",
+                initial.stationMapTemplateId(backSide));
+        mapTemplate.setHint(fieldHint(TRAFFIC + "station_map_template"));
+        textColor = field(textColor, 14, 78, 146, "screen.minescreen.text_display.text_color",
+                colorString(initial.textColor(backSide)));
+        backgroundColor = field(backgroundColor, 164, 78, 146,
+                "screen.minescreen.text_display.background_color", colorString(initial.backgroundColor(backSide)));
+        animationButton = button(animationLabel(), 14, 106, 146, this::cycleAnimation);
+        fontButton = button(fontLabel(), 164, 106, 146, this::cycleFontSize);
+        advancedButton = button(Component.empty(), 14, 219, 146, () -> {
+            advanced = !advanced;
+            error = Component.empty();
+            showPage();
+        });
+        hideSuffixButton = button(hideSuffixLabel(), 164, 219, 146, this::toggleHideSuffix);
+        exampleButton = button(Component.empty(), 164, 219, 146, this::example);
+        backModeButton = button(backModeLabel(), 449, 6, 141, this::cycleBackMode);
+        backModeButton.visible = !backSide;
+        roleButton = button(roleLabel(), backSide ? 449 : 304, 6, 141, this::cycleTrafficRole);
         roleButton.active = movingEntityId < 0;
-        refreshStationSuggestions();
-        updateModeButtons();
+        initPicker(initialTemplateId, initialOverlayTemplateId, 185);
+        alignMelbourneRole();
         showPage();
     }
 
-    private MineScreenEditBox field(int x, int y, int fieldWidth, String label, String value) {
-        MineScreenEditBox box = new MineScreenEditBox(font, x, y, fieldWidth, 18,
-                Component.translatable(label));
-        box.setMaxLength(TextDisplayBlockEntity.MAX_TRAFFIC_FIELD_LENGTH);
-        box.setValue(value == null ? "" : value);
-        box.setHint(fieldHint(label));
-        addRenderableWidget(box);
+    private MineScreenEditBox entry(MineScreenEditBox old, int x, int y, String key, String value) {
+        MineScreenEditBox box = field(old, x, y, 146, TRAFFIC + key, value);
+        box.setHint(fieldHint(TRAFFIC + key));
         return box;
+    }
+
+    private Component trackSideLabel() {
+        return Component.translatable(LCD + (trackRight ? "jr.right" : "jr.left"));
+    }
+
+    @Override
+    protected JrPlatformBoard.Sign platformSign(String line) {
+        return new JrPlatformBoard.Sign(line, track.getValue(), trackRight)
+                .at(requiresPlatformStation() ? stationBinding.getValue() : current.getValue());
+    }
+
+    private LcdBoard.Data data() {
+        return new LcdBoard.Data(line.getValue(), destination.getValue(), current.getValue(),
+                next.getValue(), eta.getValue(), status.getValue(), "", jrSelected() ? transfers.getValue() : "");
+    }
+
+    private void example() {
+        boolean restore = beforeExample != null;
+        LcdBoard.Data data = restore ? beforeExample
+                : JrLcdStyle.find(template.getValue()) == null ? sampleData() : JrLcdPages.SAMPLE;
+        beforeExample = restore ? null : data();
+        line.setValue(data.line());
+        destination.setValue(data.destination());
+        current.setValue(data.from());
+        next.setValue(data.next());
+        eta.setValue(data.eta());
+        status.setValue(data.notice());
+        transfers.setValue(data.transfers());
+        transfers.moveCursorToStart(false);
+        showPage();
     }
 
     private static Component fieldHint(String label) {
@@ -296,73 +246,8 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
                     "screen.minescreen.traffic.hint_train_type");
             case "screen.minescreen.traffic.station_map_template" -> Component.translatable(
                     "screen.minescreen.traffic.hint_map_template");
-            case "screen.minescreen.traffic.template" -> Component.translatable(
-                    "screen.minescreen.traffic.hint_template");
-            case "screen.minescreen.traffic.quick_line_name" -> Component.literal(
-                    "输入线路名，或选 @line(配置器线路名) / @train(列车名) / @dest(终点站)");
-            case "screen.minescreen.traffic.quick_line_colors" -> Component.literal(
-                    "例如: #008542 或 #D22630, #FFB81C");
             default -> Component.empty();
         };
-    }
-
-    private static final java.util.regex.Pattern INLINE_COLOR_PATTERN =
-            java.util.regex.Pattern.compile("(?i)#([0-9a-f]{6,8})\\b");
-
-    private static String extractCleanLineNames(String rawLine) {
-        if (rawLine == null || rawLine.isBlank() || rawLine.trim().equalsIgnoreCase("Line 1")) {
-            return "";
-        }
-        String withoutColors = INLINE_COLOR_PATTERN.matcher(rawLine).replaceAll("");
-        String[] parts = withoutColors.split("[,;/]+");
-        List<String> names = new ArrayList<>();
-        for (String part : parts) {
-            String trimmed = part.trim();
-            if (!trimmed.isEmpty()) names.add(trimmed);
-        }
-        return String.join(", ", names);
-    }
-
-    private static String extractLineColors(String rawLine, String rawStatus, int textColor) {
-        List<String> colors = new ArrayList<>();
-        for (String source : new String[] { rawLine, rawStatus }) {
-            if (source == null || source.isBlank()) continue;
-            java.util.regex.Matcher m = INLINE_COLOR_PATTERN.matcher(source);
-            while (m.find()) {
-                String hex = m.group(1).toUpperCase(Locale.ROOT);
-                if (hex.length() == 8) hex = hex.substring(2);
-                colors.add("#" + hex);
-            }
-            if (!colors.isEmpty()) return String.join(", ", colors);
-        }
-        if ((textColor & 0x00FFFFFF) != 0x00FFFFFF) {
-            return String.format(Locale.ROOT, "#%06X", textColor & 0x00FFFFFF);
-        }
-        return "";
-    }
-
-    private static String combineLineNamesAndColors(String namesInput, String colorsInput) {
-        String cleanNames = namesInput == null ? "" : namesInput.trim();
-        String cleanColors = colorsInput == null ? "" : colorsInput.trim();
-        if (cleanColors.isEmpty()) return cleanNames;
-        if (cleanNames.isEmpty() || cleanNames.equalsIgnoreCase("Line 1")) {
-            return cleanColors;
-        }
-        String[] nameParts = cleanNames.split("[,;/]+");
-        String[] colorParts = cleanColors.split("[,;/]+");
-        int count = Math.max(nameParts.length, colorParts.length);
-        List<String> combined = new ArrayList<>(count);
-        for (int i = 0; i < count; i++) {
-            String n = i < nameParts.length
-                    ? INLINE_COLOR_PATTERN.matcher(nameParts[i]).replaceAll("").trim() : "";
-            String c = i < colorParts.length ? colorParts[i].trim()
-                    : colorParts.length == 1 ? colorParts[0].trim() : "";
-            if (!c.isEmpty() && !c.startsWith("#")) c = "#" + c;
-            if (!n.isEmpty() && !c.isEmpty()) combined.add(n + " " + c);
-            else if (!n.isEmpty()) combined.add(n);
-            else if (!c.isEmpty()) combined.add(c);
-        }
-        return String.join(", ", combined);
     }
 
     /**
@@ -380,7 +265,7 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
         }
         String query = target.getValue().trim().toLowerCase(Locale.ROOT);
         Map<String, StationSuggestion> values = new LinkedHashMap<>();
-        if (target == quickLineName) {
+        if (target == line) {
             addSuggestion(values, "@line",
                     "@line  ·  使用配置器线路名 (Use Train Line Name)");
             addSuggestion(values, "@train",
@@ -522,29 +407,29 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
     }
 
     private MineScreenEditBox focusedStationField() {
+        if (template != null && template.visible && template.isFocused()) return template;
+        if (line != null && line.visible && line.isFocused()
+                && (quickLineColors.visible || melbourneTemplate(template.getValue())
+                        || line.getValue().startsWith("@"))) return line;
+        if (quickLineColors != null && quickLineColors.visible && quickLineColors.isFocused()) return quickLineColors;
         if (stationBinding != null && stationBinding.isFocused()) return stationBinding;
-        if (template != null && template.isFocused()) return template;
-        if (quickLineName != null && quickLineName.isFocused()) return quickLineName;
-        if (quickLineColors != null && quickLineColors.isFocused()) return quickLineColors;
         if (stationTurnaround != null && stationTurnaround.isFocused()) return stationTurnaround;
         return null;
     }
 
     private boolean suggestionsVisibleOnCurrentPage(MineScreenEditBox target) {
-        if (target == stationBinding) {
-            return trafficRole == TrafficDisplayRole.PLATFORM && page == 0;
-        }
-        if (target == template || target == quickLineName || target == quickLineColors) {
-            return page == 0;
-        }
-        return target == stationTurnaround && page == 2;
+        return target.visible;
     }
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
         MineScreenEditBox target = focusedStationField();
         if (target != null && suggestionsVisibleOnCurrentPage(target)) {
-            refreshStationSuggestions();
+            if (keyCode == GLFW.GLFW_KEY_ESCAPE && !stationSuggestions.isEmpty()) {
+                setFocused(null);
+                refreshStationSuggestions();
+                return true;
+            }
             if (keyCode == GLFW.GLFW_KEY_TAB && !stationSuggestions.isEmpty()) {
                 applySuggestion(target);
                 return true;
@@ -570,25 +455,24 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
 
     private void applySuggestion(MineScreenEditBox target) {
         StationSuggestion suggestion = stationSuggestions.get(selectedSuggestion);
-        target.setValue(suggestion.value());
+        if (target == template) choose(suggestion.value());
+        else target.setValue(suggestion.value());
         target.setCursorPosition(suggestion.value().length());
         error = Component.translatable("screen.minescreen.traffic.station_suggestion_selected",
                 suggestion.label());
         messageColor = 0xFF62E6A7;
-        target.setFocused(false);
         setFocused(null);
-        suggestionTarget = null;
-        stationSuggestions = List.of();
-        selectedSuggestion = 0;
+        refreshStationSuggestions();
     }
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         double logicalX = logicalMouseX(mouseX);
         double logicalY = logicalMouseY(mouseY);
+        refreshStationSuggestions();
         if (suggestionTarget != null && suggestionsVisibleOnCurrentPage(suggestionTarget)
                 && !stationSuggestions.isEmpty()) {
-            int popupY = suggestionTarget.getY() + suggestionTarget.getHeight() + 1;
+            int popupY = suggestionPopupY();
             int popupHeight = stationSuggestions.size() * 14;
             if (logicalX >= suggestionTarget.getX()
                     && logicalX < suggestionTarget.getX() + suggestionTarget.getWidth()
@@ -600,108 +484,67 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
             }
         }
         boolean handled = super.mouseClicked(mouseX, mouseY, button);
-        MineScreenEditBox active = focusedStationField();
-        if (active != null && (logicalX < active.getX()
-                || logicalX >= active.getX() + active.getWidth()
-                || logicalY < active.getY()
-                || logicalY >= active.getY() + active.getHeight())) {
-            active.setFocused(false);
-            suggestionTarget = null;
-            stationSuggestions = List.of();
-        } else {
-            refreshStationSuggestions();
-        }
+        refreshStationSuggestions();
         return handled;
     }
 
+    @Override
+    protected void templateChanged() {
+        boolean live = requiresPlatformStation();
+        boolean departures = live && stationMode == StationDisplayMode.STATION_NEXT;
+        quickLineColors.visible = melbourneTemplate(template.getValue()) && (advanced || departures);
+        line.visible = !advanced && !live || quickLineColors.visible;
+        line.setY(top + (advanced ? 185 : live ? 148 : 78));
+        quickLineColors.setY(line.getY());
+        stationTurnaround.visible = advanced || departures && !quickLineColors.visible;
+        trainType.visible = trafficRole == TrafficDisplayRole.PLATFORM && stationTurnaround.visible;
+        boolean jr = jrSelected();
+        transfers.visible = jr && !advanced;
+        boolean station = transfers.visible && !cabinStyles() && stationMode != StationDisplayMode.STATION_MAP;
+        track.visible = trackSide.visible = station;
+        transfers.setX(left + (station ? 152 : 14));
+        transfers.setWidth(station ? 158 : 296);
+        // JR uses the notice row for transfers; TXT overlays remain available in Appearance.
+        updatePicker(true, jr ? advanced : !advanced);
+    }
+
     private void showPage() {
-        boolean setupPage = page == 0;
-        boolean contentPage = page == 1;
-        boolean advancedPage = page == 2;
         boolean platform = trafficRole == TrafficDisplayRole.PLATFORM;
-        boolean needsStation = requiresPlatformStation();
-        line.visible = destination.visible = current.visible = next.visible = eta.visible =
-                status.visible = contentPage;
-        template.visible = setupPage;
-        quickLineName.visible = quickLineColors.visible = setupPage;
-        importButton.visible = importButton.active = setupPage;
-        stationAliasButton.visible = setupPage;
-        stationAliasButton.active = setupPage
-                && !TrafficTemplateRepository.stationProfiles(template.getValue()).isEmpty();
-        stationAliasButton.setMessage(aliasButtonLabel());
-        int inner = panelWidth - 32;
-        if (platform) {
-            int modeWidth = (inner - 8) / 3;
-            manualModeButton.setX(left + 16);
-            manualModeButton.setWidth(modeWidth);
-            nextModeButton.setX(left + 20 + modeWidth);
-            nextModeButton.setWidth(modeWidth);
-            mapModeButton.setX(left + 24 + modeWidth * 2);
-            mapModeButton.setWidth(inner - modeWidth * 2 - 8);
-        } else {
-            nextModeButton.setX(left + 16);
-            nextModeButton.setWidth(inner);
-        }
-        manualModeButton.visible = mapModeButton.visible = setupPage && platform;
-        manualModeButton.active = mapModeButton.active = setupPage && platform;
-        nextModeButton.visible = nextModeButton.active = setupPage;
-        overlayTemplate.visible = contentPage;
-        importOverlayButton.visible = importOverlayButton.active = contentPage;
-        clearOverlayButton.visible = contentPage;
-        clearOverlayButton.active = contentPage && !overlayTemplate.getValue().isBlank();
-        stationBinding.visible = setupPage && needsStation;
-        stationBinding.setEditable(needsStation);
-        bindStationButton.visible = bindStationButton.active = setupPage;
-        bindStationButton.setMessage(setupActionLabel());
-        bindStationButton.setX(needsStation ? left + panelWidth - 368 : left + 16);
-        bindStationButton.setWidth(needsStation ? 166 : panelWidth - 32);
-        bindStationButton.active = setupPage && needsStation;
-        clearBindingButton.visible = setupPage && needsStation;
-        clearBindingButton.active = setupPage && needsStation
-                && !stationBinding.getValue().isBlank();
-        scanRadiusButton.visible = scanRadiusButton.active = setupPage && needsStation;
-        scanRadiusButton.setMessage(scanRadiusLabel());
-        stationTurnaround.visible = advancedPage;
-        stationTurnaround.setX(platform ? left + 24 + (panelWidth - 40) / 2 : left + 16);
-        stationTurnaround.setWidth(platform ? (panelWidth - 40) / 2 : panelWidth - 32);
-        trainType.visible = mapTemplate.visible = advancedPage && platform;
-        textColor.visible = backgroundColor.visible = advancedPage;
-        animationButton.visible = fontButton.visible = hideSuffixButton.visible = advancedPage;
-        routeTabButton.setMessage(tabLabel(0, "screen.minescreen.traffic.tab_quick"));
-        styleTabButton.setMessage(tabLabel(1, "screen.minescreen.traffic.tab_manual"));
-        stationTabButton.setMessage(tabLabel(2, "screen.minescreen.traffic.tab_advanced"));
-        updateModeButtons();
-        setInitialFocus(setupPage ? platform ? manualModeButton : nextModeButton
-                : contentPage ? destination : platform ? trainType : stationTurnaround);
+        boolean live = requiresPlatformStation();
+        boolean map = live && stationMode == StationDisplayMode.STATION_MAP;
+        boolean content = !advanced && !live;
+        hideSuffixButton.visible = advanced;
+        scanRadiusButton.visible = !advanced && live;
+        templateChanged();
+        destination.visible = current.visible = next.visible = eta.visible =
+                status.visible = content;
+        manualModeButton.visible = mapModeButton.visible = platform;
+        nextModeButton.setX(left + (platform ? 114 : 14));
+        nextModeButton.setWidth(platform ? 96 : 296);
+        nextModeButton.active = platform;
+        nextModeButton.setMessage(Component.translatable(TRAFFIC + (platform ? "mode_next" : "mode_onboard_auto")));
+        manualModeButton.setSelected(stationMode == StationDisplayMode.MANUAL);
+        nextModeButton.setSelected(stationMode == StationDisplayMode.STATION_NEXT);
+        mapModeButton.setSelected(map);
+        stationBinding.visible = bindStationButton.visible = clearBindingButton.visible = !advanced && live;
+        clearBindingButton.active = !stationBinding.getValue().isBlank();
+        stationTurnaround.setX(left + (platform ? 164 : 14));
+        stationTurnaround.setWidth(platform ? 146 : 296);
+        mapTemplate.visible = map && !advanced;
+        textColor.visible = backgroundColor.visible = animationButton.visible = fontButton.visible = advanced;
+        advancedButton.setMessage(Component.translatable(LCD + (advanced ? "back" : "advanced")));
+        advancedButton.setSelected(advanced);
+        exampleButton.visible = content && platform;
+        exampleButton.setMessage(Component.translatable(LCD + (beforeExample == null ? "fill" : "undo")));
+        setFocused(null);
+        refreshStationSuggestions();
     }
 
     @Override
     public void tick() {
         super.tick();
-        if (page == 0) {
-            boolean needsStation = requiresPlatformStation();
-            clearBindingButton.active = needsStation && !stationBinding.getValue().isBlank();
-            bindStationButton.setMessage(setupActionLabel());
-            stationAliasButton.active =
-                    !TrafficTemplateRepository.stationProfiles(template.getValue()).isEmpty();
-            stationAliasButton.setMessage(aliasButtonLabel());
-        }
-        if (page == 1) {
-            clearOverlayButton.active = !overlayTemplate.getValue().isBlank();
-        }
+        clearBindingButton.active = !stationBinding.getValue().isBlank();
         refreshStationSuggestions();
-    }
-
-    private void selectPage(int requestedPage) {
-        if (page == 0 && requestedPage != 0) {
-            line.setValue(quickLineName.getValue());
-        } else if (page == 1 && requestedPage != 1) {
-            quickLineName.setValue(extractCleanLineNames(line.getValue()));
-        }
-        page = Math.max(0, Math.min(2, requestedPage));
-        error = Component.empty();
-        messageColor = 0xFFFF6B6B;
-        showPage();
     }
 
     @Override
@@ -712,76 +555,69 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
     }
 
     private void renderLayer(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        int inner = panelWidth - 32;
-        int half = (inner - 8) / 2;
-        graphics.fillGradient(left, top, left + panelWidth, top + PANEL_HEIGHT,
-                0xFF1A202B, 0xFF0F141D);
-        graphics.fill(left, top, left + 4, top + PANEL_HEIGHT, 0xFFFFA726);
-        graphics.fill(left + 4, top + 32, left + panelWidth, top + 33, 0xFF394657);
-        graphics.drawString(font, title, left + 16, top + 11, 0xFFF4F7FB, false);
-        if (backSide) {
-            graphics.drawString(font, Component.translatable("screen.minescreen.back.editing"),
-                    left + 170, top + 11, 0xFFFFD43B, false);
-        }
-        if (page == 0) {
-            drawLabel(graphics, "screen.minescreen.traffic.station_mode", left + 16, top + 68);
-            drawLabel(graphics, requiresPlatformStation()
-                    ? "screen.minescreen.traffic.station_binding"
-                    : "screen.minescreen.traffic.content_source", left + 16, top + 106);
-            drawLabel(graphics, "screen.minescreen.traffic.template", left + 16, top + 140);
-            graphics.drawString(font,
-                    Component.literal("线路名称 / Line Name (多站台用逗号分隔)"),
-                    left + 16, top + 174, 0xFF9EB0C4, false);
-            graphics.drawString(font,
-                    Component.literal("线路/站台颜色 / Line Color (#RRGGBB, 逗号分隔)"),
-                    left + 24 + half, top + 174, 0xFF9EB0C4, false);
-            renderQuickSetupGuide(graphics, inner);
-        } else if (page == 1) {
-            drawLabel(graphics, "screen.minescreen.traffic.line", left + 16, top + 68);
-            drawLabel(graphics, "screen.minescreen.traffic.destination", left + 24 + half,
-                    top + 68);
-            drawLabel(graphics, "screen.minescreen.traffic.current", left + 16, top + 102);
-            drawLabel(graphics, "screen.minescreen.traffic.next", left + 24 + half, top + 102);
-            drawLabel(graphics, "screen.minescreen.traffic.eta", left + 16, top + 136);
-            drawLabel(graphics, "screen.minescreen.traffic.status", left + 24 + half, top + 136);
-            drawLabel(graphics, "screen.minescreen.traffic.overlay_template",
-                    left + 16, top + 170);
-            renderManualPageHelp(graphics, inner);
+        panel(graphics, backSide ? title.copy().append(" · ").append(
+                Component.translatable("screen.minescreen.back.editing")) : title);
+        boolean live = requiresPlatformStation();
+        boolean map = stationMode == StationDisplayMode.STATION_MAP;
+        boolean onboard = trafficRole == TrafficDisplayRole.ONBOARD;
+        if (advanced) {
+            label(graphics, LCD + "foreground", 14, 66);
+            label(graphics, LCD + "background", 164, 66);
+            if (!quickLineColors.visible && !jrSelected()) {
+                wrapped(graphics, Component.translatable(LCD + "colors_hint"), 14, 179, 296, 0xFF9EB0C4, 3);
+            }
+        } else if (live) {
+            label(graphics, LCD + "station", 14, 66);
+            if (map) label(graphics, TRAFFIC + "station_map_template", 14, 136);
         } else {
-            drawLabel(graphics, "screen.minescreen.text_display.text_color", left + 16, top + 68);
-            drawLabel(graphics, "screen.minescreen.text_display.background_color", left + 24 + half,
-                    top + 68);
-            if (trafficRole == TrafficDisplayRole.PLATFORM) {
-                drawLabel(graphics, "screen.minescreen.traffic.station_train_type",
-                        left + 16, top + 136);
-            }
-            drawLabel(graphics, "screen.minescreen.traffic.station_turnaround",
-                    trafficRole == TrafficDisplayRole.PLATFORM ? left + 24 + half : left + 16,
-                    top + 136);
-            if (trafficRole == TrafficDisplayRole.PLATFORM) {
-                drawLabel(graphics, "screen.minescreen.traffic.station_map_template",
-                        left + 16, top + 170);
-            }
-            renderAdvancedHelp(graphics, inner);
+            label(graphics, TRAFFIC + "line", 14, 66);
+            label(graphics, TRAFFIC + "destination", 164, 66);
+            label(graphics, !onboard && jrSelected() ? LCD + "jr.now" : TRAFFIC + "current", 14, 101);
+            label(graphics, TRAFFIC + "next", 164, 101);
+            label(graphics, !onboard && jrSelected() ? LCD + "jr.eta" : TRAFFIC + "eta", 14, 136);
+            label(graphics, TRAFFIC + "status", 164, 136);
         }
-        if (!error.getString().isEmpty()) {
-            drawWrapped(graphics, error, left + 16, top + 232, inner, messageColor, 2);
+        if (quickLineColors.visible) {
+            label(graphics, TRAFFIC + "line", 14, advanced ? 173 : 136);
+            label(graphics, LCD + "line_colors", 164, advanced ? 173 : 136);
         }
-        for (net.minecraft.client.gui.components.events.GuiEventListener child : children()) {
-            if (child instanceof net.minecraft.client.gui.components.Renderable renderable) {
-                renderable.render(graphics, mouseX, mouseY, partialTick);
-            }
-        }
+        if (trainType.visible) label(graphics, TRAFFIC + "station_train_type", 14, 136);
+        if (stationTurnaround.visible) label(graphics, LCD + "turnaround", onboard ? 14 : 164, 136);
+        if (overlayTemplate.visible) label(graphics, LCD + "overlay", 14, 173);
+        if (track.visible) {
+            label(graphics, LCD + "jr.track", 14, 173);
+            label(graphics, LCD + "jr.transfer", 152, 173);
+        } else if (transfers.visible) label(graphics, LCD + "jr.routes", 14, 173);
+        Preview type = live ? map ? Preview.MAP : Preview.DEPARTURES
+                : onboard && !jrSelected() ? Preview.SAMPLE : Preview.CONTENT;
+        var fields = live && !jrSelected() ? sampleData() : data();
+        var previewData = jrSelected() && !onboard
+                ? JrPlatformBoard.formatStations(fields, name -> LcdBoard.stationName(name, hideStationSuffix))
+                : fields.withSuffixHidden(hideStationSuffix);
+        preview(graphics, previewData, type,
+                parseColor(textColor.getValue(), 0xFFFFFFFF),
+                parseColor(backgroundColor.getValue(), 0xFF101820), fontSize / 100F);
+        Component hint = quickLineColors.visible && advanced ? Component.translatable(LCD + "line_hint")
+                : Component.translatable(live && !TrafficStationLocator.available()
+                ? TRAFFIC + "quick_next_create_missing"
+                : LCD + (live ? map ? "map_hint" : "live_hint" : onboard ? "onboard_hint" : "hint"));
+        if (track.visible && (!live || track.isFocused())) hint = Component.translatable(LCD + "jr.track_hint");
+        controls(graphics, mouseX, mouseY, partialTick, hint);
         renderStationSuggestions(graphics, mouseX, mouseY);
         graphics.flush();
     }
 
+    private int suggestionPopupY() {
+        int below = suggestionTarget.getY() + suggestionTarget.getHeight() + 1;
+        int height = stationSuggestions.size() * 14;
+        return below + height <= top + 245 ? below : suggestionTarget.getY() - 1 - height;
+    }
+
     private void renderStationSuggestions(GuiGraphics graphics, int mouseX, int mouseY) {
-        refreshStationSuggestions();
         if (suggestionTarget == null || !suggestionsVisibleOnCurrentPage(suggestionTarget)
                 || stationSuggestions.isEmpty()) return;
         int popupX = suggestionTarget.getX();
-        int popupY = suggestionTarget.getY() + suggestionTarget.getHeight() + 1;
+        int popupY = suggestionPopupY();
         int popupWidth = suggestionTarget.getWidth();
         graphics.pose().pushPose();
         graphics.pose().translate(0, 0, 400);
@@ -802,110 +638,6 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
         graphics.pose().popPose();
     }
 
-    private void drawLabel(GuiGraphics graphics, String key, int x, int y) {
-        graphics.drawString(font, Component.translatable(key), x, y, 0xFF9EB0C4, false);
-    }
-
-    private void renderQuickSetupGuide(GuiGraphics graphics, int inner) {
-        int cardTop = top + 207;
-        int cardBottom = top + 231;
-        graphics.fill(left + 16, cardTop, left + 16 + inner, cardBottom, 0xFF151D28);
-        graphics.fill(left + 16, cardTop, left + 20, cardBottom, workflowColor());
-        Component stationState;
-        if (trafficRole == TrafficDisplayRole.ONBOARD) {
-            stationState = Component.translatable("screen.minescreen.traffic.quick_carriage_source");
-        } else if (stationMode == StationDisplayMode.MANUAL) {
-            stationState = Component.translatable("screen.minescreen.traffic.quick_station_unused");
-        } else if (stationBinding.getValue().isBlank()) {
-            stationState = Component.translatable("screen.minescreen.traffic.quick_station_action");
-        } else {
-            stationState = Component.translatable("screen.minescreen.traffic.station_binding_current",
-                    stationBinding.getValue());
-        }
-        drawWrapped(graphics, stationState, left + 27, cardTop + 3, inner - 22,
-                trafficRole == TrafficDisplayRole.ONBOARD
-                        || stationMode == StationDisplayMode.MANUAL
-                        || !stationBinding.getValue().isBlank()
-                        ? 0xFF62E6A7 : 0xFFFFC26B, 1);
-        drawWrapped(graphics, nextAction(), left + 27, cardTop + 13, inner - 22,
-                workflowReady() ? 0xFF62E6A7 : 0xFFFFD166, 1);
-    }
-
-    private void renderManualPageHelp(GuiGraphics graphics, int inner) {
-        Component help = !overlayTemplate.getValue().isBlank()
-                ? Component.translatable("screen.minescreen.traffic.overlay_active_help")
-                : trafficRole == TrafficDisplayRole.ONBOARD
-                ? Component.translatable("screen.minescreen.traffic.onboard_fallback_help")
-                : stationMode == StationDisplayMode.MANUAL
-                ? Component.translatable("screen.minescreen.traffic.manual_active_help")
-                : Component.translatable("screen.minescreen.traffic.manual_fallback_help");
-        drawWrapped(graphics, help, left + 16, top + 218, inner,
-                !overlayTemplate.getValue().isBlank()
-                        || trafficRole == TrafficDisplayRole.ONBOARD
-                        || stationMode == StationDisplayMode.MANUAL
-                                ? 0xFF62E6A7 : 0xFF9EB0C4, 1);
-    }
-
-    private void renderAdvancedHelp(GuiGraphics graphics, int inner) {
-        int cardTop = top + 207;
-        graphics.fill(left + 16, cardTop, left + 16 + inner, top + 229, 0xFF151D28);
-        graphics.fill(left + 16, cardTop, left + 20, top + 229, 0xFF8C6DFF);
-        drawWrapped(graphics, Component.translatable(trafficRole == TrafficDisplayRole.ONBOARD
-                        ? "screen.minescreen.traffic.onboard_advanced_help"
-                        : "screen.minescreen.traffic.advanced_help"),
-                left + 27, cardTop + 4, inner - 22, 0xFFC7D3E1, 2);
-    }
-
-    private boolean workflowReady() {
-        return trafficRole == TrafficDisplayRole.ONBOARD
-                || stationMode == StationDisplayMode.MANUAL
-                || TrafficStationLocator.available() && !stationBinding.getValue().isBlank();
-    }
-
-    private int workflowColor() {
-        if (workflowReady()) return 0xFF42C98A;
-        if (!TrafficStationLocator.available()) return 0xFFFF6B6B;
-        return 0xFFFFB74D;
-    }
-
-    private Component modeDescription() {
-        if (trafficRole == TrafficDisplayRole.ONBOARD) {
-            return Component.translatable("screen.minescreen.traffic.mode_onboard_auto");
-        }
-        return switch (stationMode) {
-            case MANUAL -> Component.translatable("screen.minescreen.traffic.mode_manual");
-            case STATION_NEXT -> Component.translatable("screen.minescreen.traffic.mode_next");
-            case STATION_MAP -> Component.translatable("screen.minescreen.traffic.mode_map");
-            case TEXT_SEQUENCE -> Component.translatable("screen.minescreen.traffic.mode_manual");
-        };
-    }
-
-    private Component nextAction() {
-        if (trafficRole == TrafficDisplayRole.ONBOARD) {
-            return Component.translatable("screen.minescreen.traffic.quick_ready_carriage");
-        }
-        if (stationMode == StationDisplayMode.MANUAL) {
-            return Component.translatable("screen.minescreen.traffic.quick_next_manual");
-        }
-        if (!TrafficStationLocator.available()) {
-            return Component.translatable("screen.minescreen.traffic.quick_next_create_missing");
-        }
-        if (stationBinding.getValue().isBlank()) {
-            return Component.translatable("screen.minescreen.traffic.quick_next_bind");
-        }
-        return Component.translatable("screen.minescreen.traffic.quick_ready");
-    }
-
-    private void drawWrapped(GuiGraphics graphics, Component text, int x, int y, int maximumWidth,
-            int color, int maximumLines) {
-        var lines = font.split(text, Math.max(1, maximumWidth));
-        int count = Math.min(Math.max(1, maximumLines), lines.size());
-        for (int index = 0; index < count; index++) {
-            graphics.drawString(font, lines.get(index), x, y + index * font.lineHeight, color,
-                    false);
-        }
-    }
-
     private void cycleAnimation() {
         TextDisplayAnimation[] values = {TextDisplayAnimation.STATIC, TextDisplayAnimation.MARQUEE,
                 TextDisplayAnimation.PULSE, TextDisplayAnimation.ALERT};
@@ -913,79 +645,16 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
         animationButton.setMessage(animationLabel());
     }
 
-    private void importTemplate() {
-        String selected;
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            PointerBuffer filters = stack.mallocPointer(5);
-            filters.put(stack.UTF8("*.json"));
-            filters.put(stack.UTF8("*.rmp"));
-            filters.put(stack.UTF8("*.js"));
-            filters.put(stack.UTF8("*.png"));
-            filters.put(stack.UTF8("*.txt")).flip();
-            selected = TinyFileDialogs.tinyfd_openFileDialog(
-                    Component.translatable("screen.minescreen.traffic.import_template").getString(),
-                    "", filters, "RMP / JSON / JavaScript / PNG / dynamic UTF-8 TXT", false);
-        }
-        if (selected == null || selected.isBlank()) return;
-        try {
-            TrafficImportResult result = TrafficTemplateRepository.importTemplate(Path.of(selected));
-            if (result.sourceKind().equals("text")) {
-                overlayTemplate.setValue(result.templateId());
-                error = Component.translatable(
-                        "screen.minescreen.traffic.import_overlay_success", result.lineCount());
-            } else {
-                template.setValue(result.templateId());
-                applyImportedDefaults(result.defaults());
-                error = Component.translatable("screen.minescreen.traffic.import_success",
-                        result.sourceKind(), result.stationCount(), result.lineCount());
-            }
-            messageColor = 0xFF62E6A7;
-            showPage();
-        } catch (Exception exception) {
-            error = Component.translatable("screen.minescreen.traffic.import_failed",
-                    exception.getMessage() == null ? "invalid manifest" : exception.getMessage());
-            messageColor = 0xFFFF6B6B;
-        }
+    @Override
+    protected void imported(TrafficImportResult result) {
+        applyImportedDefaults(result.defaults());
+        beforeExample = null;
+        if (stationMode == StationDisplayMode.STATION_MAP) mapTemplate.setValue(result.templateId());
+        showPage();
     }
 
-    private void importOverlay() {
-        String selected;
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            PointerBuffer filters = stack.mallocPointer(1);
-            filters.put(stack.UTF8("*.txt")).flip();
-            selected = TinyFileDialogs.tinyfd_openFileDialog(
-                    Component.translatable(
-                            "screen.minescreen.traffic.import_overlay").getString(),
-                    "", filters, "UTF-8 dynamic text document", false);
-        }
-        if (selected == null || selected.isBlank()) return;
-        try {
-            TrafficImportResult result =
-                    TrafficTemplateRepository.importTemplate(Path.of(selected));
-            if (!result.sourceKind().equals("text")) {
-                throw new java.io.IOException("Please select a UTF-8 .txt document");
-            }
-            overlayTemplate.setValue(result.templateId());
-            error = Component.translatable("screen.minescreen.traffic.import_overlay_success",
-                    result.lineCount());
-            messageColor = 0xFF62E6A7;
-            showPage();
-        } catch (Exception exception) {
-            error = Component.translatable("screen.minescreen.traffic.import_failed",
-                    exception.getMessage() == null ? "invalid TXT document"
-                            : exception.getMessage());
-            messageColor = 0xFFFF6B6B;
-        }
-    }
-
-    private void clearOverlay() {
-        overlayTemplate.setValue("");
-        error = Component.translatable("screen.minescreen.traffic.overlay_cleared");
-        messageColor = 0xFF62E6A7;
-        clearOverlayButton.active = false;
-    }
-
-    private void openStationAliases() {
+    @Override
+    protected void openStationAliases() {
         Minecraft minecraft = Minecraft.getInstance();
         if (TrafficTemplateRepository.stationProfiles(template.getValue()).isEmpty()) {
             error = Component.translatable("screen.minescreen.station_alias.no_stations");
@@ -999,11 +668,13 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
     private void applyImportedDefaults(TrafficImportResult.Defaults defaults) {
         if (!defaults.present()) return;
         line.setValue(defaults.line());
+        quickLineColors.setValue("");
         destination.setValue(defaults.destination());
         current.setValue(defaults.currentStop());
         next.setValue(defaults.nextStop());
         eta.setValue(defaults.eta());
         status.setValue(defaults.status());
+        transfers.setValue("");
     }
 
     private void cycleFontSize() {
@@ -1023,101 +694,6 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
         return Component.translatable(hideStationSuffix
                 ? "screen.minescreen.traffic.hide_suffix_on"
                 : "screen.minescreen.traffic.hide_suffix_off");
-    }
-
-    private void cycleBackMode() {
-        backMode = backMode.next();
-        backModeButton.setMessage(backModeLabel());
-    }
-
-    private void cycleTrafficRole() {
-        if (movingEntityId >= 0) return;
-        trafficRole = trafficRole == TrafficDisplayRole.PLATFORM
-                ? TrafficDisplayRole.ONBOARD : TrafficDisplayRole.PLATFORM;
-        if (trafficRole == TrafficDisplayRole.ONBOARD) {
-            stationMode = StationDisplayMode.STATION_NEXT;
-            error = Component.translatable("screen.minescreen.traffic.role_changed_onboard");
-        } else {
-            error = Component.translatable("screen.minescreen.traffic.role_changed_platform");
-        }
-        messageColor = 0xFF4AA8FF;
-        roleButton.setMessage(roleLabel());
-        showPage();
-    }
-
-    private void selectStationMode(StationDisplayMode selected) {
-        stationMode = selected == null ? StationDisplayMode.MANUAL : selected;
-        if (stationMode == StationDisplayMode.STATION_MAP && mapTemplate.getValue().isBlank()) {
-            mapTemplate.setValue("builtin_transit");
-        }
-        updateModeButtons();
-        error = stationMode == StationDisplayMode.MANUAL
-                ? Component.translatable("screen.minescreen.traffic.mode_changed_manual")
-                : Component.translatable("screen.minescreen.traffic.mode_changed_live");
-        messageColor = stationMode == StationDisplayMode.MANUAL ? 0xFF62E6A7 : 0xFF4AA8FF;
-        showPage();
-    }
-
-    private void updateModeButtons() {
-        if (manualModeButton == null) return;
-        manualModeButton.setMessage(modeLabel(StationDisplayMode.MANUAL,
-                "screen.minescreen.traffic.mode_manual"));
-        nextModeButton.setMessage(modeLabel(StationDisplayMode.STATION_NEXT,
-                "screen.minescreen.traffic.mode_next"));
-        mapModeButton.setMessage(modeLabel(StationDisplayMode.STATION_MAP,
-                "screen.minescreen.traffic.mode_map"));
-        nextModeButton.setMessage(modeLabel(StationDisplayMode.STATION_NEXT,
-                trafficRole == TrafficDisplayRole.ONBOARD
-                        ? "screen.minescreen.traffic.mode_onboard_auto"
-                        : "screen.minescreen.traffic.mode_next"));
-    }
-
-    private void bindNearestStation() {
-        if (trafficRole == TrafficDisplayRole.ONBOARD) return;
-        Minecraft minecraft = Minecraft.getInstance();
-        if (minecraft.level == null) return;
-        if (!TrafficStationLocator.available()) {
-            error = Component.translatable("screen.minescreen.traffic.create_missing");
-            messageColor = 0xFFFF6B6B;
-            return;
-        }
-        TrafficStationLocator.StationMatch match = TrafficStationLocator.resolveNearby(
-                minecraft.level, pos, "", MineScreenConfig.CREATE_STATION_SCAN_RADIUS.get());
-        if (match == null) {
-            error = Component.translatable("screen.minescreen.traffic.auto_bind_not_found");
-            messageColor = 0xFFFF6B6B;
-            return;
-        }
-        stationBinding.setValue(match.createStationName());
-        clearBindingButton.active = true;
-        // The common platform-board workflow should take one click. A newly placed/manual board
-        // is switched to live departures automatically; users who selected the map mode retain it.
-        if (stationMode == StationDisplayMode.MANUAL) {
-            selectStationMode(StationDisplayMode.STATION_NEXT);
-        }
-        CreateTrainScheduleService.Snapshot snapshot = CreateTrainScheduleService.snapshot(
-                minecraft.level, match.position(), trainType.getValue(), 4);
-        if (snapshot.stationName().isBlank()) {
-            error = Component.translatable("screen.minescreen.traffic.auto_bind_syncing",
-                    match.createStationName());
-            messageColor = 0xFF4AA8FF;
-        } else if (!snapshot.departures().isEmpty()) {
-            error = Component.translatable("screen.minescreen.traffic.auto_bind_test_success",
-                    match.createStationName(), snapshot.departures().size());
-            messageColor = 0xFF62E6A7;
-        } else {
-            error = Component.translatable("screen.minescreen.traffic.auto_bind_test_empty",
-                    match.createStationName()).append(" ").append(departureDiagnostic(snapshot));
-            messageColor = 0xFFFFC26B;
-        }
-    }
-
-    private void clearStationBinding() {
-        stationBinding.setValue("");
-        clearBindingButton.active = false;
-        error = Component.translatable("screen.minescreen.traffic.binding_cleared");
-        messageColor = 0xFFFFC26B;
-        refreshStationSuggestions();
     }
 
     private void cycleScanRadius() {
@@ -1143,6 +719,109 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
                 MineScreenConfig.CREATE_STATION_SCAN_RADIUS.get());
     }
 
+    private void cycleBackMode() {
+        backMode = backMode.next();
+        backModeButton.setMessage(backModeLabel());
+    }
+
+    private void cycleTrafficRole() {
+        if (movingEntityId >= 0) return;
+        if (trafficRole == TrafficDisplayRole.PLATFORM) platformMode = stationMode;
+        trafficRole = trafficRole == TrafficDisplayRole.PLATFORM
+                ? TrafficDisplayRole.ONBOARD : TrafficDisplayRole.PLATFORM;
+        if (trafficRole == TrafficDisplayRole.ONBOARD) {
+            stationMode = StationDisplayMode.STATION_NEXT;
+            error = Component.translatable("screen.minescreen.traffic.role_changed_onboard");
+        } else {
+            stationMode = platformMode == StationDisplayMode.TEXT_SEQUENCE ? StationDisplayMode.MANUAL : platformMode;
+            error = Component.empty();
+        }
+        messageColor = 0xFF4AA8FF;
+        roleButton.setMessage(roleLabel());
+        alignMelbourneRole();
+        showPage();
+    }
+
+    private void alignMelbourneRole() {
+        var selected = TrafficTemplateRepository.resolve(template.getValue());
+        var compatible = selected.forRole(cabinStyles());
+        if (selected == compatible) return;
+        template.setValue(compatible.id());
+        if (!cabinStyles()) stationMode = StationDisplayMode.STATION_NEXT;
+    }
+
+    @Override
+    protected boolean cabinStyles() {
+        return trafficRole == TrafficDisplayRole.ONBOARD;
+    }
+
+    @Override
+    protected void choose(String id) {
+        super.choose(id);
+        if (JrLcdStyle.find(id) != null && stationMode == StationDisplayMode.STATION_MAP) {
+            selectStationMode(cabinStyles() ? StationDisplayMode.STATION_NEXT : StationDisplayMode.MANUAL);
+        } else if (!cabinStyles() && melbourneTemplate(id) && !id.startsWith("melbourne_cabin")) {
+            selectStationMode(StationDisplayMode.STATION_NEXT);
+        }
+    }
+
+    private void selectStationMode(StationDisplayMode selected) {
+        stationMode = selected;
+        if (stationMode == StationDisplayMode.STATION_MAP
+                && (mapTemplate.getValue().isBlank() || mapTemplate.getValue().equals("builtin_transit"))) {
+            var selectedTemplate = TrafficTemplateRepository.resolve(template.getValue());
+            if (selectedTemplate.rmpDiagram() != null || !selectedTemplate.scene().isEmpty()) {
+                mapTemplate.setValue(selectedTemplate.id());
+            }
+        }
+        error = Component.empty();
+        advanced = false;
+        showPage();
+    }
+
+    private void bindNearestStation() {
+        if (trafficRole == TrafficDisplayRole.ONBOARD) return;
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft.level == null) return;
+        if (!TrafficStationLocator.available()) {
+            error = Component.translatable("screen.minescreen.traffic.create_missing");
+            messageColor = 0xFFFF6B6B;
+            return;
+        }
+        TrafficStationLocator.StationMatch match = TrafficStationLocator.resolveNearby(
+                minecraft.level, pos, "", MineScreenConfig.CREATE_STATION_SCAN_RADIUS.get());
+        if (match == null) {
+            error = Component.translatable("screen.minescreen.traffic.auto_bind_not_found");
+            messageColor = 0xFFFF6B6B;
+            return;
+        }
+        stationBinding.setValue(match.createStationName());
+        clearBindingButton.active = true;
+        CreateTrainScheduleService.Snapshot snapshot = CreateTrainScheduleService.snapshot(
+                minecraft.level, match.position(), trainType.getValue(), 4);
+        if (snapshot.stationName().isBlank()) {
+            error = Component.translatable("screen.minescreen.traffic.auto_bind_syncing",
+                    match.createStationName());
+            messageColor = 0xFF4AA8FF;
+        } else if (!snapshot.departures().isEmpty()) {
+            error = Component.translatable("screen.minescreen.traffic.auto_bind_test_success",
+                    match.createStationName(), snapshot.departures().size());
+            messageColor = 0xFF62E6A7;
+        } else {
+            error = Component.translatable("screen.minescreen.traffic.auto_bind_test_empty",
+                    match.createStationName()).append(" ").append(departureDiagnostic(snapshot));
+            messageColor = 0xFFFFC26B;
+        }
+    }
+
+    private void clearStationBinding() {
+        stationBinding.setValue("");
+        clearBindingButton.active = false;
+        error = Component.translatable("screen.minescreen.traffic.binding_cleared");
+        messageColor = 0xFFFFC26B;
+        refreshStationSuggestions();
+    }
+
     private Component departureDiagnostic(CreateTrainScheduleService.Snapshot snapshot) {
         return switch (snapshot.departureState(trainType.getValue())) {
             case NO_TRAINS -> Component.translatable("screen.minescreen.station.no_trains");
@@ -1155,20 +834,46 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
         };
     }
 
-    private boolean save(boolean close) {
-        if (!prepareWorkflowForSave()) return false;
-        String activeLineName = page == 1 ? line.getValue() : quickLineName.getValue();
-        String combinedLine = combineLineNamesAndColors(activeLineName, quickLineColors.getValue());
-        line.setValue(combinedLine);
-        String colorsRaw = quickLineColors.getValue() == null ? ""
-                : quickLineColors.getValue().trim();
-        if (!colorsRaw.isEmpty() && !colorsRaw.contains(",") && !colorsRaw.contains(";")) {
-            Integer singleColor = parseColorStrict(colorsRaw);
-            if (singleColor != null) {
-                textColor.setValue(colorString(singleColor));
-            }
+    @Override
+    protected void submit(boolean close) {
+        if (save(close) && !close) {
+            error = Component.translatable(LCD + "applied");
+            messageColor = 0xFF62E6A7;
         }
-        if (!valid(line) || !valid(destination) || !valid(current) || !valid(next) || !valid(eta)
+    }
+
+    private boolean save(boolean close) {
+        alignMelbourneRole();
+        if (!prepareWorkflowForSave()) return false;
+        String savedStatus = status.getValue();
+        if (jrSelected()) {
+            if (!validTransfers(savedStatus)) {
+                advanced = false;
+                showPage();
+                setFocused(transfers);
+                return false;
+            }
+            savedStatus = new JrTransfers(savedStatus, transfers.getValue()).encode();
+        }
+        String combinedLine = line.getValue();
+        if (jrSelected()) {
+            combinedLine = new JrPlatformBoard.Sign(combinedLine, track.getValue(), trackRight).encode();
+        }
+        if (melbourneTemplate(template.getValue())) {
+            for (String color : quickLineColors.getValue().split("[,;/]")) {
+                if (!color.isBlank() && parseColorStrict(color) == null) {
+                    advanced = true;
+                    showPage();
+                    setFocused(quickLineColors);
+                    error = Component.translatable(LCD + "error_line_colors");
+                    messageColor = 0xFFFF6B6B;
+                    return false;
+                }
+            }
+            combinedLine = initialLine.encode(combinedLine, quickLineColors.getValue());
+        }
+        if (!TextDisplayBlockEntity.validTrafficField(combinedLine) || !valid(destination)
+                || !valid(current) || !valid(next) || !valid(eta)
                 || !valid(status) || !valid(template) || !valid(overlayTemplate)
                 || !valid(trainType)
                 || !valid(mapTemplate) || !valid(stationBinding)
@@ -1180,6 +885,9 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
         Integer foreground = parseColorStrict(textColor.getValue());
         Integer background = parseColorStrict(backgroundColor.getValue());
         if (foreground == null || background == null) {
+            advanced = true;
+            showPage();
+            setFocused(foreground == null ? textColor : backgroundColor);
             error = Component.translatable("screen.minescreen.text_display.error_color");
             messageColor = 0xFFFF6B6B;
             return false;
@@ -1188,22 +896,21 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
         if (minecraft.level == null) return false;
         if (movingEntityId >= 0) {
             PacketDistributor.sendToServer(new MovingTrafficDisplayUpdatePayload(movingEntityId,
-                    pos, line.getValue(), destination.getValue(), current.getValue(),
-                    next.getValue(), eta.getValue(), status.getValue(), template.getValue(),
+                    pos, combinedLine, destination.getValue(), current.getValue(),
+                    next.getValue(), eta.getValue(), savedStatus, template.getValue(),
                     overlayTemplate.getValue(), foreground, background, animation, 1.0F,
                     fontSize, backSide, backMode,
                     trafficRole, stationMode, savedStationBinding(), trainType.getValue(),
                     stationTurnaround.getValue(), mapTemplate.getValue(), hideStationSuffix));
         } else {
             PacketDistributor.sendToServer(new TrafficDisplayUpdatePayload(
-                    minecraft.level.dimension().location(), pos, line.getValue(),
+                    minecraft.level.dimension().location(), pos, combinedLine,
                     destination.getValue(), current.getValue(), next.getValue(), eta.getValue(),
-                    status.getValue(), template.getValue(), overlayTemplate.getValue(),
+                    savedStatus, template.getValue(), overlayTemplate.getValue(),
                     foreground, background, animation, 1.0F, fontSize, backSide, backMode,
                     trafficRole, stationMode,
                     savedStationBinding(),
-                    trainType.getValue(), stationTurnaround.getValue(), mapTemplate.getValue(),
-                    hideStationSuffix));
+                    trainType.getValue(), stationTurnaround.getValue(), mapTemplate.getValue(), hideStationSuffix));
         }
         if (close) onClose();
         return true;
@@ -1223,7 +930,7 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
         if (trafficRole == TrafficDisplayRole.ONBOARD
                 || stationMode == StationDisplayMode.MANUAL) return true;
         if (!TrafficStationLocator.available()) {
-            page = 0;
+            advanced = false;
             showPage();
             error = Component.translatable("screen.minescreen.traffic.quick_next_create_missing");
             messageColor = 0xFFFF6B6B;
@@ -1235,7 +942,7 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
                 : TrafficStationLocator.resolveNearby(minecraft.level, pos, "",
                         MineScreenConfig.CREATE_STATION_SCAN_RADIUS.get());
         if (match == null) {
-            page = 0;
+            advanced = false;
             showPage();
             error = Component.translatable("screen.minescreen.traffic.save_needs_station");
             messageColor = 0xFFFF6B6B;
@@ -1257,30 +964,6 @@ public final class TrafficDisplayEditorScreen extends ResponsiveMineScreen {
 
     private Component fontLabel() {
         return Component.translatable("screen.minescreen.text_display.font_size", fontSize);
-    }
-
-    private Component tabLabel(int tab, String key) {
-        return Component.literal(page == tab ? "▶ " : "").append(Component.translatable(key));
-    }
-
-    private Component modeLabel(StationDisplayMode mode, String key) {
-        return Component.literal(stationMode == mode ? "✓ " : "").append(Component.translatable(key));
-    }
-
-    private Component aliasButtonLabel() {
-        int count = TrafficTemplateRepository.stationProfiles(template.getValue()).size();
-        return count == 0
-                ? Component.translatable("screen.minescreen.station_alias.short")
-                : Component.translatable("screen.minescreen.station_alias.short_count", count);
-    }
-
-    private Component setupActionLabel() {
-        if (stationMode == StationDisplayMode.MANUAL) {
-            return Component.translatable("screen.minescreen.traffic.manual_no_binding");
-        }
-        return Component.translatable(trafficRole == TrafficDisplayRole.ONBOARD
-                ? "screen.minescreen.traffic.onboard_auto_status"
-                : "screen.minescreen.traffic.scan_bind");
     }
 
     private boolean requiresPlatformStation() {

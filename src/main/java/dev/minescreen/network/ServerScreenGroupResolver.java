@@ -65,6 +65,27 @@ final class ServerScreenGroupResolver {
         return makeGroup(level, component);
     }
 
+    /**
+     * Returns false when an unloaded neighboring chunk may hide more tiles in this component.
+     * Callers that delete or rewrite persisted topology must defer until this returns true.
+     */
+    static boolean fullyLoaded(ServerLevel level, ScreenGroup group) {
+        Direction right = ScreenGeometry.rightDirection(group.facing());
+        Direction up = ScreenGeometry.upDirection(group.facing());
+        Direction[] screenSteps = {right, right.getOpposite(), up, up.getOpposite()};
+        for (BlockPos tile : group.tiles()) {
+            int chunkX = SectionPos.blockToSectionCoord(tile.getX());
+            int chunkZ = SectionPos.blockToSectionCoord(tile.getZ());
+            for (Direction step : screenSteps) {
+                BlockPos neighbor = tile.relative(step);
+                if ((SectionPos.blockToSectionCoord(neighbor.getX()) != chunkX
+                        || SectionPos.blockToSectionCoord(neighbor.getZ()) != chunkZ)
+                        && !loaded(level, neighbor)) return false;
+            }
+        }
+        return true;
+    }
+
     private static void enqueue(ServerLevel level, BlockPos pos, Direction facing, int plane,
             Set<BlockPos> visited, ArrayDeque<BlockPos> queue) {
         if (loaded(level, pos) && level.getBlockEntity(pos) instanceof ScreenBlockEntity candidate

@@ -1,82 +1,50 @@
-# JR-East-inspired 车内 LCD 示例
+# JR 东日本风格车内 LCD · 山手线
 
-这是原创的 JR 东日本车内 LCD 风格演示，不包含 JR 东日本标志、官方字体、官方图标、视频
-截图或生产屏幕素材，也不保证复刻实际列车显示逻辑。版式研究只截取了参考视频中的部分状态，
-并结合用户补充的三张页面参考图重新绘制为声明式图元。
+双击 [preview.html](preview.html) 即可离线预览。默认从 **JY24 大崎 → JY25 品川** 开始，使用 E235 系风格的日文顶栏和英文弧形线路图。画面由文字、矩形、椭圆和线段绘制，不依赖实拍图、官方字体或运营商图标。
 
-## 浏览器预览
+![大崎站日英混排预览](preview-time-mixed.png)
 
-直接双击 `preview.html`。页面支持：
+## 页面与演示
 
-- 完整 30 站环线数据，并可随机改变演示起点；
-- 手动或自动进入下一站；
-- 日英双语站名；
-- 显示当前站、下一站、终点、ETA 和状态；
-- 支持逐站线路条、日文双排全环线、英文圆角环线总览、弧形剩余时间与换乘信息；
-- 英文、日文汉字和假名页面切换；
-- 连接随附的 Node.js 服务端演示。
+- **弧形到站**：当前站、换乘列表、前方四站与累计分钟数。[日文](preview-time-ja.png) · [英文](preview-time-en.png)
+- **逐站路线**：灰色已过区段、红色列车位置、前方到站时间和逐站换乘。顶栏预告下一站。[英文预览](preview-next-en.png)
+- **全线总览**：日文和假名使用[双排布局](preview-overview-ja.png)，英文与日英混排使用[圆角环线](preview-overview-en.png)，站名竖排。两种版面都保留 30 站。
+- **站台设施**：下一站的换乘信息、11 节车厢、检票口、楼梯、扶梯和电梯示意。[日文预览](preview-platform-ja.png)
 
-也可在地址末尾选择固定页面，便于浏览器截图或模板校对：
+选择当前站、随机起点或点击「下一站」，均可沿环线从 JY30 有乐町回到 JY01 东京。「轮播页面」每 5 秒切换一页；同时勾选「自动到站」时，完整轮播后再前进一站。只勾选「自动到站」则每 5 秒前进一站。
 
-```text
-preview.html?page=next&mode=english
-preview.html?page=loop&mode=japanese
-preview.html?page=loop&mode=english
-preview.html?page=time&mode=japanese
-```
+时间、换乘列表及站台设施是演示数据，不是实时运行信息。所有车站共用同一份示意站台，不能用于实际导航。
 
-仓库已附带四张静态校对图：
-
-- `preview-overview-ja.png`：日文双排全环线；
-- `preview-overview-en.png`：英文顶栏与圆角全环线；
-- `preview-time-ja.png`：弧形剩余时间与换乘；
-- `preview-next-en.png`：逐站下一站页。
-
-圆角环线与大弧形由多段声明式线段组合，站点使用椭圆图元，日文站名使用竖排文字属性；没有
-嵌入参考图作为背景，因此在 Minecraft 字体度量和不同屏幕比例下会存在少量排版差异。
-
-## 导入 MineScreen
-
-1. 打开交通显示屏或三棱柱吊顶显示屏的交通编辑器；
-2. 点击“导入 RMP / 模板 / JS”；
-3. 选择 `jr_east_lcd_generator.js`；
-4. 保存设置。
-
-MineScreen 调用固定种子的 `generate()`，默认导入英文圆角环线总览，因此所有使用同一生成
-结果的客户端不会因随机数产生不同布局。若要更换默认页，可修改脚本末尾 `generate()` 调用的
-`mode`/`page` 参数。运行中的站点变化由 `${current}`、`${next}` 等绑定字段完成，不会每帧执行
-JS。
-
-## Node.js 服务端演示
-
-安装 Node.js 后在本目录运行：
+可用查询参数固定画面，`station` 表示当前站的 JY 编号，例如：
 
 ```text
-node server_demo.js
+preview.html?station=24&page=time&mode=mixed&static=1
+preview.html?station=24&page=next&mode=english&static=1
+preview.html?station=01&page=loop&mode=japanese&static=1
+preview.html?station=30&page=loop&mode=kana&static=1
+preview.html?station=24&page=platform&mode=japanese&static=1
 ```
 
-然后在 `preview.html` 中点击“连接本地服务端”，或者访问：
+## 直接使用游戏内置主题
 
-```text
-http://127.0.0.1:8765/state
+在交通显示屏、车门 LCD、吊顶显示屏或车厢信息屏的交通编辑器底部，选择「JR 东日本」→ 版式 →「应用」或「保存并关闭」。这个入口与「墨尔本」并列，不需要浏览器或外部文件。「E235 自动」每 5 秒切换线路页面，列车到站时显示站台与编组。手动模式可点「填入示例」查看山手线；正常使用时显示手填字段或 Create 提供的站点。
+
+## 可选：导入浏览器生成的固定页面
+
+1. 在浏览器选择页面、语言和当前站，点击「导出当前页 JSON」。不同组合使用不同模板 ID，便于同时安装。
+2. 在交通显示屏或三棱柱吊顶显示屏的交通编辑器中点击「导入 RMP / 模板 / JS」，选择导出的 JSON 并保存。也可以直接导入 `jr_east_lcd_generator.js`，使用默认的大崎站弧形页。
+3. 交通显示屏使用手动模式；车门、吊顶显示屏使用交通模式。模板以 1280 × 720 为设计尺寸，按整张面板缩放，字号滑块不会单独放大站名或改变线路粗细。近距离可使用单块屏，若需远距离阅读换乘小字，建议使用 3 × 2 或更大的拼屏。
+
+客户端识别 `scene_profile: "jr_east_lcd_v1"` 以及原有 JR 模板 ID。图元按声明顺序合成为一张抗锯齿纹理，优先使用系统日文字体，不下载字体。缺少所需字形时回退到 Minecraft 字体。旧版已导入场景可继续显示；要获得新版长站名分行及弧线收尾，请重新导入。
+
+**外部文件导入的是单页场景，不会自动轮播，内置 E235 自动不受此限制。** JS 只在导入时执行。顶栏站名通过 `${current}` 或 `${next}` 绑定；站号、线路、换乘和时间在生成时确定。若要更换整页，请重新导出对应车站的场景。
+
+## 本地服务端与验证
+
+在本目录运行 `node server_demo.js`，再点击预览页的「连接本地服务端」。服务仅监听 `127.0.0.1:8765`，提供 `/health`、`/template` 和 `/state`，使用 Node.js 内置模块，无需 npm。服务端每 5 秒切换页面和语言，每四页推进一站。手动选择页面、语言或车站会恢复本地演示。此服务不会修改 Minecraft 世界中的展示板。
+
+在本目录运行 `node simulation_test.js`，检查 30 站、四种页面和四种语言组合，以及图元数量、坐标范围和环线回绕。要验证导入沙箱，在仓库根目录运行：
+
+```sh
+./gradlew trafficImportTest -PtrafficScriptProbeSource="$PWD/examples/traffic_templates/jr_east_lcd/jr_east_lcd_generator.js"
 ```
-
-接口包括：
-
-- `/health`
-- `/template`
-- `/state`
-
-`server_demo.js` 只使用 Node.js 内置模块，无 npm 依赖。
-
-## 移植到 Minecraft 服务器
-
-推荐只移植 `updateState()` 的状态机思想，并将输出映射为 MineScreen 的结构化字段：
-
-```text
-line / destination / current / next / eta / status
-```
-
-服务器应同步这些字段、模板 ID 和未来的模板 SHA-256；不要把 JS 源码下发给客户端执行。
-目前 MineScreen 的外部 HTTP 数据源适配尚未加入，因此这个 Node 服务是独立参考实现，不会自动
-修改世界中的展示板。

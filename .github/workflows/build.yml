@@ -35,6 +35,20 @@ jobs:
           java-version: '21'
           cache: gradle
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate Gradle wrapper JAR
+        shell: pwsh
+        run: |
+          $expected = '498495120A03B9A6AB5D155F5DE3C8F0D986A449153702FB80FC80E134484F17'
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath gradle/wrapper/gradle-wrapper.jar).Hash
+          if ($actual -ne $expected) {
+            throw "Gradle wrapper checksum mismatch: $actual"
+          }
+
       - name: Read and validate mod version
         id: version
         shell: pwsh
@@ -129,10 +143,50 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  linux-check:
+    name: Check and core-client smoke (Linux x64)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate Gradle wrapper JAR
+        run: |
+          echo '498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17  gradle/wrapper/gradle-wrapper.jar' |
+            sha256sum --check -
+
+      - name: Run verification suite
+        run: ./gradlew check --no-daemon --stacktrace
+
+      - name: Ensure virtual X display is available
+        run: command -v xvfb-run >/dev/null || (sudo apt-get update && sudo apt-get install -y xvfb)
+
+      - name: Core-only first-frame smoke test
+        timeout-minutes: 10
+        run: |
+          xvfb-run -a ./gradlew runClientCoreSmoke --no-daemon --stacktrace
+          grep -F 'NO_MCEF_CORE_FIRST_RENDERED_FRAME' \
+            run/client-core-smoke/logs/latest.log
+
   release:
     name: Publish tagged release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs:
+      - build
+      - linux-check
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -40,6 +40,17 @@ repositories {
     }
     exclusiveContent {
         forRepository {
+            mavenCentral()
+        }
+        filter {
+            includeGroup 'org.junit'
+            includeGroupByRegex 'org\\.junit\\..*'
+            includeGroup 'org.opentest4j'
+            includeGroup 'org.apiguardian'
+        }
+    }
+    exclusiveContent {
+        forRepository {
             maven { url = 'https://mcef-download.cinemamod.com/repositories/releases' }
         }
         filter {
@@ -194,6 +205,9 @@ dependencies {
     compileOnly 'org.mozilla:rhino:1.9.1'
     scriptEmbed 'org.mozilla:rhino:1.9.1'
     testImplementation('com.google.code.gson:gson:2.11.0') { transitive = false }
+    testImplementation platform('org.junit:junit-bom:5.11.4')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 
     // MCEF is an optional client backend, never shaded into MineScreen. Runtime code reaches its
     // API only through a delayed compatibility factory after the platform and mod are both probed.
@@ -287,9 +301,14 @@ tasks.withType(JavaCompile).configureEach {
     options.compilerArgs.add('-Xlint:deprecation')
 }
 
+tasks.named('test', Test).configure {
+    useJUnitPlatform()
+}
+
 tasks.named('wrapper', Wrapper).configure {
     distributionType = Wrapper.DistributionType.BIN
     gradleVersion = '8.9'
+    distributionSha256Sum = 'd725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab'
 }
 
 tasks.register('tightDecoderTest', JavaExec) {

@@ -7,12 +7,15 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
+import org.lwjgl.glfw.GLFW;
+
 import dev.minescreen.TrainServiceProfile;
 import dev.minescreen.network.TrainProfileSyncPayload;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Renderable;
+import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.network.chat.Component;
 
 /**
@@ -24,6 +27,7 @@ import net.minecraft.network.chat.Component;
  * Tab 3: Extra Attributes (extensible key-value metadata exposed as {@code ${attr.<key>}}).</p>
  */
 public final class TrainConfiguratorScreen extends ResponsiveMineScreen {
+    private static final String UI = "screen.minescreen.train_configurator.";
     private static final int PANEL_W = 460;
     private static final int PANEL_H = 304;
     private static final int SIDEBAR_W = 132;
@@ -65,11 +69,16 @@ public final class TrainConfiguratorScreen extends ResponsiveMineScreen {
     private int chainScroll = 0;
     private int attrScroll = 0;
     private String statusBanner = "";
+    private boolean loaded;
+    private String pendingStation = "";
+    private String pendingKey = "";
+    private String pendingValue = "";
+    private String colorDraft = "";
 
     // Widgets
     private EditBox lineNameBox;
     private EditBox trainModelBox;
-    private EditBox colorHexBox;
+    private MineScreenEditBox colorHexBox;
     private Button patternButton;
     private Button circuitButton;
     private Button turnaroundToggleButton;
@@ -107,10 +116,7 @@ public final class TrainConfiguratorScreen extends ResponsiveMineScreen {
         if (selectedTrainId == null && !trains.isEmpty()) {
             selectedTrainId = trains.getFirst().trainId();
             loadProfile(selectedTrainId);
-        } else if (selectedTrainId != null && editLineName.isEmpty() && editLineColor == 0
-                && editTrainModel.isEmpty() && editTurnarounds.isEmpty()
-                && editChain.isEmpty() && editAttributes.isEmpty()
-                && editTerminusNames.isEmpty()) {
+        } else if (selectedTrainId != null && !loaded) {
             loadProfile(selectedTrainId);
         }
 
@@ -137,6 +143,9 @@ public final class TrainConfiguratorScreen extends ResponsiveMineScreen {
     }
 
     private void loadDraft(TrainServiceProfile profile) {
+        loaded = true;
+        pendingStation = pendingKey = pendingValue = "";
+        colorDraft = profile.lineColor() == 0 ? "" : formatHex(profile.lineColor());
         editLineName = profile.lineName();
         editTrainModel = profile.trainModel();
         editLineColor = profile.lineColor();
@@ -180,56 +189,33 @@ public final class TrainConfiguratorScreen extends ResponsiveMineScreen {
     private void rebuildWidgetsForTab() {
         clearWidgets();
 
-        // Top tab buttons
         int tabY = panelY + 26;
         int tabW = (contentW - 8) / 3;
-        addRenderableWidget(Button.builder(
-                Component.translatable("screen.minescreen.train_configurator.tab.route"),
-                btn -> {
-                    captureCurrentInputs();
-                    activeTab = 0;
-                    turnaroundDropdownOpen = false;
-                    rebuildWidgetsForTab();
-                }).bounds(contentX, tabY, tabW, 18).build()).active = (activeTab != 0);
-
-        addRenderableWidget(Button.builder(
-                Component.translatable("screen.minescreen.train_configurator.tab.chain"),
-                btn -> {
-                    captureCurrentInputs();
-                    activeTab = 1;
-                    turnaroundDropdownOpen = false;
-                    rebuildWidgetsForTab();
-                }).bounds(contentX + tabW + 4, tabY, tabW, 18).build()).active = (activeTab != 1);
-
-        addRenderableWidget(Button.builder(
-                Component.translatable("screen.minescreen.train_configurator.tab.attrs"),
-                btn -> {
-                    captureCurrentInputs();
-                    activeTab = 2;
-                    turnaroundDropdownOpen = false;
-                    rebuildWidgetsForTab();
-                }).bounds(contentX + (tabW + 4) * 2, tabY, tabW, 18).build()).active = (activeTab != 2);
-
-        // Bottom action bar: Save, Reset, Close
-        int footerY = panelY + PANEL_H - 24;
-        addRenderableWidget(Button.builder(
-                Component.translatable("screen.minescreen.train_configurator.save"),
-                btn -> saveProfile()).bounds(contentX, footerY, 84, 18).build());
-        addRenderableWidget(Button.builder(
-                Component.translatable("screen.minescreen.train_configurator.reset"),
-                btn -> {
-                    if (selectedTrainId != null) {
-                        ClientTrainProfileState.sendUpdate(selectedTrainId,
-                                TrainServiceProfile.EMPTY);
-                        loadDraft(TrainServiceProfile.EMPTY);
-                        statusBanner = Component.translatable(
-                                "screen.minescreen.train_configurator.status.reset").getString();
+        String[] tabs = {"route", "chain", "attrs"};
+        for (int i = 0; i < tabs.length; i++) {
+            int tab = i;
+            var button = addRenderableWidget(MineScreenButton.create(Component.translatable(UI + "tab." + tabs[i]),
+                    b -> {
+                        captureCurrentInputs();
+                        activeTab = tab;
+                        turnaroundDropdownOpen = false;
                         rebuildWidgetsForTab();
-                    }
-                }).bounds(contentX + 90, footerY, 76, 18).build());
-        addRenderableWidget(Button.builder(
-                Component.translatable("gui.done"),
-                btn -> onClose()).bounds(contentX + contentW - 64, footerY, 64, 18).build());
+                    }, contentX + (tabW + 4) * i, tabY, tabW, 18));
+            button.setSelected(activeTab == tab);
+            button.active = activeTab != tab && selectedTrainId != null;
+        }
+        int footerY = panelY + PANEL_H - 24;
+        addRenderableWidget(MineScreenButton.create(Component.translatable(UI + "reset"),
+                b -> confirm("reset", () -> {
+                    ClientTrainProfileState.sendUpdate(selectedTrainId, TrainServiceProfile.EMPTY);
+                    loadDraft(TrainServiceProfile.EMPTY);
+                    statusBanner = Component.translatable(UI + "status.reset").getString();
+                    rebuildWidgetsForTab();
+                }), contentX, footerY, 76, 18)).active = selectedTrainId != null;
+        addRenderableWidget(MineScreenButton.create(Component.translatable("gui.back"),
+                b -> onClose(), contentX + contentW - 172, footerY, 76, 18));
+        addRenderableWidget(MineScreenButton.create(Component.translatable(UI + "save"),
+                b -> saveProfile(), contentX + contentW - 90, footerY, 90, 18).primary()).active = selectedTrainId != null;
 
         lineNameBox = null;
         trainModelBox = null;
@@ -243,6 +229,7 @@ public final class TrainConfiguratorScreen extends ResponsiveMineScreen {
         activeTermini.clear();
         terminusBoxes.clear();
 
+        if (selectedTrainId == null) return;
         int bodyY = tabY + 26;
         if (activeTab == 0) {
             buildRouteTab(bodyY);
@@ -257,13 +244,13 @@ public final class TrainConfiguratorScreen extends ResponsiveMineScreen {
         int halfW = (contentW - 8) / 2;
 
         // Row 1: Line Name + Train Model
-        lineNameBox = new EditBox(font, contentX, y + 11, halfW, 16,
+        lineNameBox = new MineScreenEditBox(font, contentX, y + 11, halfW, 16,
                 Component.translatable("screen.minescreen.train_configurator.line_name"));
         lineNameBox.setMaxLength(TrainServiceProfile.MAX_LINE_NAME_LENGTH);
         lineNameBox.setValue(editLineName);
         addRenderableWidget(lineNameBox);
 
-        trainModelBox = new EditBox(font, contentX + halfW + 8, y + 11, halfW, 16,
+        trainModelBox = new MineScreenEditBox(font, contentX + halfW + 8, y + 11, halfW, 16,
                 Component.translatable("screen.minescreen.train_configurator.train_model"));
         trainModelBox.setMaxLength(TrainServiceProfile.MAX_MODEL_LENGTH);
         trainModelBox.setValue(editTrainModel);
@@ -271,11 +258,13 @@ public final class TrainConfiguratorScreen extends ResponsiveMineScreen {
 
         // Row 2: Line Color hex + Auto button (+ preset swatches drawn & clicked directly)
         int colorY = y + 34;
-        colorHexBox = new EditBox(font, contentX, colorY + 11, 74, 16,
+        colorHexBox = new MineScreenEditBox(font, contentX, colorY + 11, 74, 16,
                 Component.translatable("screen.minescreen.train_configurator.line_color"));
         colorHexBox.setMaxLength(9);
-        colorHexBox.setValue(editLineColor == 0 ? "" : formatHex(editLineColor));
+        colorHexBox.setHint(Component.literal("#RRGGBB"));
+        colorHexBox.setValue(colorDraft);
         colorHexBox.setResponder(val -> {
+            colorDraft = val;
             int parsed = parseHexColor(val);
             if (parsed != 0 || val.trim().isEmpty()) {
                 editLineColor = parsed;
@@ -283,34 +272,34 @@ public final class TrainConfiguratorScreen extends ResponsiveMineScreen {
         });
         addRenderableWidget(colorHexBox);
 
-        addRenderableWidget(Button.builder(
-                Component.translatable("screen.minescreen.train_configurator.color_auto"),
+        addRenderableWidget(MineScreenButton.create(
+                Component.translatable(UI + "color_auto"),
                 btn -> {
                     editLineColor = 0;
                     if (colorHexBox != null) colorHexBox.setValue("");
-                }).bounds(contentX + 78, colorY + 10, 40, 18).build());
+                }, contentX + 78, colorY + 10, 40, 18));
 
         // Row 3: Stopping Pattern + Circuit / Out-and-Back toggle
         int patY = y + 70;
-        patternButton = addRenderableWidget(Button.builder(patternLabel(), btn -> {
+        patternButton = addRenderableWidget(MineScreenButton.create(patternLabel(), btn -> {
             editPattern = editPattern.next();
             btn.setMessage(patternLabel());
-        }).bounds(contentX, patY, halfW, 18).build());
+        }, contentX, patY, halfW, 18));
 
-        circuitButton = addRenderableWidget(Button.builder(circuitLabel(), btn -> {
+        circuitButton = addRenderableWidget(MineScreenButton.create(circuitLabel(), btn -> {
             captureCurrentInputs();
             editCircuit = !editCircuit;
             turnaroundDropdownOpen = false;
             rebuildWidgetsForTab();
-        }).bounds(contentX + halfW + 8, patY, halfW, 18).build());
+        }, contentX + halfW + 8, patY, halfW, 18));
 
         // Row 4: Turnaround / Apex dropdown button
         int turnY = y + 95;
-        turnaroundToggleButton = addRenderableWidget(Button.builder(turnaroundButtonLabel(),
+        turnaroundToggleButton = addRenderableWidget(MineScreenButton.create(turnaroundButtonLabel(),
                 btn -> {
                     turnaroundDropdownOpen = !turnaroundDropdownOpen;
                     turnaroundScroll = 0;
-                }).bounds(contentX, turnY + 11, contentW, 18).build());
+                }, contentX, turnY + 11, contentW, 18));
 
         // Row 5: Per-Terminus Line Names (Out-and-Back only; Circuit uses single Line Name)
         if (!editCircuit) {
@@ -323,7 +312,7 @@ public final class TrainConfiguratorScreen extends ResponsiveMineScreen {
                 int row = i / 2;
                 int bx = contentX + col * (halfW + 8);
                 int by = termBaseY + row * 32 + 10;
-                EditBox box = new EditBox(font, bx, by, halfW, 16,
+                EditBox box = new MineScreenEditBox(font, bx, by, halfW, 16,
                         Component.literal(station));
                 box.setMaxLength(TrainServiceProfile.MAX_LINE_NAME_LENGTH);
                 box.setValue(lookupTerminusName(station));
@@ -378,65 +367,119 @@ public final class TrainConfiguratorScreen extends ResponsiveMineScreen {
     private void buildChainTab(int y) {
         // Row 1: Station input + Add + Schedule + Clear
         int inputW = contentW - 166;
-        chainStationBox = new EditBox(font, contentX, y, Math.max(60, inputW), 16,
+        chainStationBox = new MineScreenEditBox(font, contentX, y, Math.max(60, inputW), 16,
                 Component.translatable("screen.minescreen.train_configurator.station_input"));
         chainStationBox.setMaxLength(TrainServiceProfile.MAX_STATION_LENGTH);
+        chainStationBox.setHint(Component.translatable(UI + "station_input"));
+        chainStationBox.setValue(pendingStation);
+        chainStationBox.setResponder(value -> pendingStation = value);
         addRenderableWidget(chainStationBox);
-
-        int bx = contentX + Math.max(60, inputW) + 4;
-        addRenderableWidget(Button.builder(Component.literal("+ Add"), btn -> {
-            String st = chainStationBox.getValue().trim();
-            if (!st.isBlank() && editChain.size() < TrainServiceProfile.MAX_ROUTE_CHAIN) {
-                editChain.add(new TrainServiceProfile.RouteStopEntry(st, false));
-                chainStationBox.setValue("");
-            }
-        }).bounds(bx, y - 1, 44, 18).build());
-
-        addRenderableWidget(Button.builder(Component.literal("+ Schedule"), btn -> {
-            TrainProfileSyncPayload.TrainSummary summary = selectedSummary();
-            if (summary != null && !summary.scheduleStops().isEmpty()) {
+        int bx = contentX + inputW + 4;
+        addRenderableWidget(MineScreenButton.create(Component.translatable(UI + "add"),
+                b -> addStation(), bx, y - 1, 44, 18));
+        var summary = selectedSummary();
+        addRenderableWidget(MineScreenButton.create(Component.translatable(UI + "schedule"), b -> {
+            Runnable replace = () -> {
                 editChain.clear();
                 for (String stop : summary.scheduleStops()) {
                     if (editChain.size() >= TrainServiceProfile.MAX_ROUTE_CHAIN) break;
                     editChain.add(new TrainServiceProfile.RouteStopEntry(stop, false));
                 }
                 chainScroll = 0;
-            }
-        }).bounds(bx + 48, y - 1, 70, 18).build());
+            };
+            if (editChain.isEmpty()) replace.run();
+            else confirm("replace", replace);
+        }, bx + 48, y - 1, 70, 18)).active = summary != null && !summary.scheduleStops().isEmpty();
+        addRenderableWidget(MineScreenButton.create(Component.translatable(UI + "clear"), b -> {
+            if (!editChain.isEmpty()) confirm("clear", () -> {
+                editChain.clear();
+                chainScroll = 0;
+            });
+        }, bx + 122, y - 1, 40, 18));
+    }
 
-        addRenderableWidget(Button.builder(Component.literal("Clear"), btn -> {
-            editChain.clear();
-            chainScroll = 0;
-        }).bounds(bx + 122, y - 1, 40, 18).build());
+    private void addStation() {
+        String name = pendingStation.trim();
+        if (name.isEmpty() || editChain.size() >= TrainServiceProfile.MAX_ROUTE_CHAIN) return;
+        editChain.add(new TrainServiceProfile.RouteStopEntry(name, false));
+        chainStationBox.setValue("");
+        chainScroll = Math.max(0, editChain.size() - (PANEL_H - 30 - 76) / 18);
     }
 
     private void buildAttributesTab(int y) {
         int keyW = 96;
         int valW = contentW - keyW - 54;
-        attrKeyBox = new EditBox(font, contentX, y + 11, keyW, 16,
+        attrKeyBox = new MineScreenEditBox(font, contentX, y + 11, keyW, 16,
                 Component.translatable("screen.minescreen.train_configurator.attr_key"));
         attrKeyBox.setMaxLength(TrainServiceProfile.MAX_ATTR_KEY_LENGTH);
+        attrKeyBox.setValue(pendingKey);
+        attrKeyBox.setResponder(value -> pendingKey = value);
         addRenderableWidget(attrKeyBox);
 
-        attrValBox = new EditBox(font, contentX + keyW + 4, y + 11, Math.max(60, valW), 16,
+        attrValBox = new MineScreenEditBox(font, contentX + keyW + 4, y + 11, Math.max(60, valW), 16,
                 Component.translatable("screen.minescreen.train_configurator.attr_val"));
         attrValBox.setMaxLength(TrainServiceProfile.MAX_ATTR_VALUE_LENGTH);
+        attrValBox.setValue(pendingValue);
+        attrValBox.setResponder(value -> pendingValue = value);
         addRenderableWidget(attrValBox);
+        addRenderableWidget(MineScreenButton.create(Component.translatable(UI + "add"),
+                b -> addAttribute(), contentX + contentW - 44, y + 10, 44, 18));
+    }
 
-        addRenderableWidget(Button.builder(Component.literal("+ Add"), btn -> {
-            String k = attrKeyBox.getValue().trim();
-            String v = attrValBox.getValue().trim();
-            if (!k.isBlank() && editAttributes.size() < TrainServiceProfile.MAX_ATTRIBUTES) {
-                editAttributes.put(k, v);
-                attrKeyBox.setValue("");
-                attrValBox.setValue("");
+    private void addAttribute() {
+        String key = pendingKey.trim();
+        if (key.isEmpty() || !editAttributes.containsKey(key)
+                && editAttributes.size() >= TrainServiceProfile.MAX_ATTRIBUTES) return;
+        editAttributes.put(key, pendingValue.trim());
+        attrKeyBox.setValue("");
+        attrValBox.setValue("");
+    }
+
+    private void confirm(String action, Runnable accept) {
+        captureCurrentInputs();
+        minecraft.setScreen(new ConfirmScreen(yes -> {
+            minecraft.setScreen(this);
+            if (yes) accept.run();
+        }, title, Component.translatable(UI + "confirm." + action)));
+    }
+
+    @Override
+    public boolean keyPressed(int key, int scan, int modifiers) {
+        if (key == GLFW.GLFW_KEY_ESCAPE && turnaroundDropdownOpen) {
+            turnaroundDropdownOpen = false;
+            return true;
+        }
+        if (key == GLFW.GLFW_KEY_S && hasControlDown()) {
+            saveProfile();
+            return true;
+        }
+        if (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER) {
+            if (chainStationBox != null && chainStationBox.isFocused()) {
+                addStation();
+                return true;
             }
-        }).bounds(contentX + contentW - 44, y + 10, 44, 18).build());
+            if (attrKeyBox != null && attrKeyBox.isFocused()) {
+                setFocused(attrValBox);
+                return true;
+            }
+            if (attrValBox != null && attrValBox.isFocused()) {
+                addAttribute();
+                setFocused(attrKeyBox);
+                return true;
+            }
+        }
+        return super.keyPressed(key, scan, modifiers);
     }
 
     private void saveProfile() {
         if (selectedTrainId == null) return;
         captureCurrentInputs();
+        if (!colorDraft.isBlank() && parseHexColor(colorDraft) == 0) {
+            activeTab = 0;
+            rebuildWidgetsForTab();
+            setFocused(colorHexBox);
+            return;
+        }
         TrainServiceProfile profile = new TrainServiceProfile(
                 editLineName,
                 editLineColor,
@@ -523,17 +566,20 @@ public final class TrainConfiguratorScreen extends ResponsiveMineScreen {
                 : selectedTrainId != null ? selectedTrainId.toString().substring(0, 8)
                 : Component.translatable("screen.minescreen.train_configurator.no_train")
                         .getString();
+        boolean invalidColor = !colorDraft.isBlank() && parseHexColor(colorDraft) == 0;
+        if (colorHexBox != null) colorHexBox.setInvalid(invalidColor);
+        String banner = invalidColor ? Component.translatable(UI + "color_error").getString() : statusBanner;
         guiGraphics.drawString(font, font.plainSubstrByWidth(headerName,
-                contentW - font.width(statusBanner) - 6), contentX, panelY + 8, 0xFFFFFFFF, false);
-        if (!statusBanner.isEmpty()) {
-            int sw = font.width(statusBanner);
-            guiGraphics.drawString(font, statusBanner, contentX + contentW - sw, panelY + 8,
-                    0xFF66BB6A, false);
-        }
+                contentW - font.width(banner) - 6), contentX, panelY + 8, 0xFFFFFFFF, false);
+        guiGraphics.drawString(font, banner, contentX + contentW - font.width(banner), panelY + 8,
+                invalidColor ? 0xFFFF7878 : 0xFF66BB6A, false);
 
         // Render active tab static labels & custom lists
         int bodyY = panelY + 52;
-        if (activeTab == 0) {
+        if (selectedTrainId == null) {
+            guiGraphics.drawWordWrap(font, Component.translatable(UI + "empty_hint"),
+                    contentX, bodyY + 12, contentW, 0xFFB6C9DB);
+        } else if (activeTab == 0) {
             renderRouteTabDecorations(guiGraphics, bodyY, mouseX, mouseY);
         } else if (activeTab == 1) {
             renderChainList(guiGraphics, bodyY + 24, mouseX, mouseY);
@@ -696,9 +742,8 @@ public final class TrainConfiguratorScreen extends ResponsiveMineScreen {
         int listH = (panelY + PANEL_H - 30) - listTop;
         guiGraphics.fill(contentX, listTop, contentX + contentW, listTop + listH, 0xCC0D131A);
         if (editChain.isEmpty()) {
-            guiGraphics.drawString(font, Component.translatable(
-                    "screen.minescreen.train_configurator.chain_empty"),
-                    contentX + 6, listTop + 8, 0xFF94A3B8, false);
+            guiGraphics.drawWordWrap(font, Component.translatable(UI + "chain_empty"),
+                    contentX + 6, listTop + 8, contentW - 12, 0xFF94A3B8);
             return;
         }
         int rowH = 18;
@@ -724,7 +769,7 @@ public final class TrainConfiguratorScreen extends ResponsiveMineScreen {
             int toggleX = contentX + contentW - 96;
             int toggleColor = entry.skipped() ? 0xFF64748B : 0xFF15803D;
             guiGraphics.fill(toggleX, ry + 2, toggleX + 38, ry + rowH - 2, toggleColor);
-            String badge = entry.skipped() ? "SKIP" : "STOP";
+            String badge = Component.translatable(UI + (entry.skipped() ? "skip" : "stop")).getString();
             guiGraphics.drawString(font, badge, toggleX + (38 - font.width(badge)) / 2,
                     ry + 5, 0xFFFFFFFF, false);
 
@@ -953,7 +998,7 @@ public final class TrainConfiguratorScreen extends ResponsiveMineScreen {
         String clean = raw.trim();
         if (clean.startsWith("#")) clean = clean.substring(1);
         if (clean.startsWith("0x") || clean.startsWith("0X")) clean = clean.substring(2);
-        if (clean.length() != 6) return 0;
+        if (clean.length() != 6 || clean.startsWith("-") || clean.startsWith("+")) return 0;
         try {
             return 0xFF000000 | Integer.parseInt(clean, 16);
         } catch (NumberFormatException ignored) {

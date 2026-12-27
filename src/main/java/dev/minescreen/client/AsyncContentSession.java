@@ -99,13 +99,16 @@ final class AsyncContentSession implements BrowserSession {
         switch (checked.contentType) {
             case VIDEO -> video = VideoSource.resolve(checked.source);
             case WEB -> {
-                if (!NetworkRequestPolicy.isAllowed(checked.source)) {
+                if ("about://blank".equalsIgnoreCase(checked.source)) {
+                    checked.setSourceFor(ScreenContentType.WEB, "about:blank");
+                }
+                if (!NetworkRequestPolicy.isWebAllowed(checked.source)) {
                     throw new IllegalStateException("WEB URL blocked by MineScreen network policy");
                 }
                 checked.webTabs = checked.webTabs == null ? new java.util.ArrayList<>()
                         : checked.webTabs.stream().filter(java.util.Objects::nonNull)
                                 .filter(url -> !url.equals(checked.source))
-                                .filter(NetworkRequestPolicy::isAllowed).distinct()
+                                .filter(NetworkRequestPolicy::isWebAllowed).distinct()
                                 .limit(Math.max(0,
                                         MineScreenConfig.MAX_WEB_TABS_PER_SESSION.get() - 1L))
                                 .collect(java.util.stream.Collectors.toCollection(
@@ -130,10 +133,8 @@ final class AsyncContentSession implements BrowserSession {
 
     @Override
     public ScreenRenderSource renderSource() {
-        return delegate == null
-                ? loadingTexture == null ? ScreenTextureManager.idleRenderSource()
-                        : loadingTexture.renderSource()
-                : delegate.renderSource();
+        if (loadingTexture != null) return loadingTexture.renderSource();
+        return delegate == null ? ScreenTextureManager.idleRenderSource() : delegate.renderSource();
     }
 
     @Override
@@ -148,8 +149,18 @@ final class AsyncContentSession implements BrowserSession {
             delegate.tick(tickGroup);
             String backendError = delegate.errorMessage();
             if (backendError != null && !backendError.isBlank()) {
+                if (loadingTexture != null && !backendError.equals(errorMessage)) {
+                    loadingTexture.error(profile.source, 0, backendError);
+                }
                 errorMessage = backendError;
                 reportFailure();
+            } else {
+                if (loadingTexture != null && delegate.loadingStatusTranslationKey() == null) {
+                    loadingTexture.close();
+                    loadingTexture = null;
+                }
+                // A live backend can recover after a transient loading or capture failure.
+                errorMessage = null;
             }
             return;
         }
@@ -161,13 +172,14 @@ final class AsyncContentSession implements BrowserSession {
         try {
             Prepared result = prepared.join();
             delegate = switch (result.profile().contentType) {
-                case VIDEO -> ContentBackendRegistry.createVideo(group, result.profile(), result.video());
+                // Pause, seek and volume can change while source validation is in flight.
+                case VIDEO -> ContentBackendRegistry.createVideo(group, profile, result.video());
                 case WEB -> ContentBackendRegistry.createBrowser(group, result.profile(), stateGroup);
                 case VNC -> new VncScreenSession(group, result.profile(), result.vnc(),
                         credentialGroupId, true);
                 case IDLE -> null;
             };
-            if (delegate != null && loadingTexture != null) {
+            if (delegate != null && loadingTexture != null && profile.contentType != ScreenContentType.VIDEO) {
                 loadingTexture.close();
                 loadingTexture = null;
             }
@@ -306,6 +318,11 @@ final class AsyncContentSession implements BrowserSession {
 
     ScreenContentSession loadedDelegate() {
         return delegate;
+    }
+
+    @Override
+    public int currentLightLevel() {
+        return delegate == null ? -1 : delegate.currentLightLevel();
     }
 
     @Override

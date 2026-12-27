@@ -35,6 +35,10 @@ import net.neoforged.neoforge.client.event.RenderFrameEvent;
  */
 @EventBusSubscriber(modid = MineScreen.MOD_ID, value = Dist.CLIENT)
 public final class ClientInput {
+    static final KeyMapping OPEN_SCREEN = new KeyMapping("key.minescreen.open",
+            net.neoforged.neoforge.client.settings.KeyConflictContext.IN_GAME,
+            com.mojang.blaze3d.platform.InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_G,
+            "key.categories.minescreen");
     private static ActiveTarget active;
     private static ScreenInputTarget keyboardFocus;
     private static BlockPos fixedKeyboardPos;
@@ -69,8 +73,8 @@ public final class ClientInput {
         if (window != minecraft.getWindow().getWindow() || keyCode == GLFW.GLFW_KEY_UNKNOWN) {
             return false;
         }
-        if (minecraft.screen instanceof ComputerScreen computer
-                && computer.interceptBuiltInKeyboardKey(keyCode, scanCode, action, modifiers)) {
+        if (minecraft.screen instanceof PreviewScreen preview
+                && preview.interceptBuiltInKeyboardKey(keyCode, scanCode, action, modifiers)) {
             return true;
         }
         if (minecraft.screen != null || keyboardFocus == null) {
@@ -98,8 +102,8 @@ public final class ClientInput {
         if (window != minecraft.getWindow().getWindow() || !Character.isValidCodePoint(codePoint)) {
             return false;
         }
-        if (minecraft.screen instanceof ComputerScreen computer
-                && computer.interceptBuiltInKeyboardChar(codePoint, modifiers)) {
+        if (minecraft.screen instanceof PreviewScreen preview
+                && preview.interceptBuiltInKeyboardChar(codePoint, modifiers)) {
             return true;
         }
         if (minecraft.screen != null || keyboardFocus == null) {
@@ -109,6 +113,28 @@ public final class ClientInput {
             keyboardFocus.keyTyped(character, modifiers);
         }
         return true;
+    }
+
+    @SubscribeEvent
+    public static void onClientTick(net.neoforged.neoforge.client.event.ClientTickEvent.Post event) {
+        Minecraft minecraft = Minecraft.getInstance();
+        while (OPEN_SCREEN.consumeClick()) {
+            if (minecraft.screen != null || minecraft.player == null || keyboardFocus != null) {
+                continue;
+            }
+            ScreenRaycast.ScreenHit hit = ScreenRaycast.raycastNow();
+            ScreenGroup group = hit == null ? null : group(hit.groupId());
+            if (group == null) {
+                continue;
+            }
+            if (!usable(group)) {
+                minecraft.player.displayClientMessage(
+                        Component.translatable("screen.minescreen.power.required"), true);
+                continue;
+            }
+            setActive(null);
+            minecraft.setScreen(ScreenEditorScreen.open(group, hit.regionId(), true));
+        }
     }
 
     @SubscribeEvent
@@ -375,7 +401,7 @@ public final class ClientInput {
                     return;
                 }
                 setActive(null);
-                minecraft.setScreen(new ScreenEditorScreen(group, hit.regionId(), null));
+                minecraft.setScreen(ScreenEditorScreen.open(group, hit.regionId(), false));
                 event.setCanceled(true);
                 event.setSwingHand(false);
             }
@@ -439,7 +465,8 @@ public final class ClientInput {
 
     @SubscribeEvent
     public static void onRenderGui(RenderGuiEvent.Post event) {
-        if ((active == null && keyboardFocus == null) || Minecraft.getInstance().screen != null) {
+        if ((active == null && keyboardFocus == null && ScreenRaycast.currentHit() == null)
+                || Minecraft.getInstance().screen != null) {
             return;
         }
         String hex = MineScreenConfig.CONTROL_INDICATOR_COLOR.get().replace("#", "");
@@ -457,6 +484,14 @@ public final class ClientInput {
                 : pointerLockActive()
                         ? "screen.minescreen.web.pointer_lock"
                         : "screen.minescreen.keyboard.controlling");
+        if (keyboardFocus == null) {
+            if (!OPEN_SCREEN.isUnbound()) {
+                label = Component.translatable("screen.minescreen.quick_hint",
+                        OPEN_SCREEN.getTranslatedKeyMessage());
+            } else if (active == null) {
+                return;
+            }
+        }
         int margin = 6;
         int width = minecraft.getWindow().getGuiScaledWidth();
         int height = minecraft.getWindow().getGuiScaledHeight();

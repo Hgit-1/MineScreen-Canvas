@@ -2,6 +2,70 @@
 
 All notable user-facing changes are documented here.
 
+## 1.3.0
+
+### Playback and screen lighting
+
+- Synchronize video with the OpenAL playback cursor, preserve film cadence and reduce FFmpeg
+  transfer resolution before dropping frames. Distance changes no longer restart the decoder.
+- Added opt-in navigation to Bilibili Live through WEB. Improved Chromium frame pacing, tab
+  switching, and Modern UI compatibility. Blank pages and fully transparent backgrounds emit no light.
+- Powered screens use sampled brightness for vanilla block light. This affects spawning; set
+  `powered_screen_light = false` to disable it. Client-side reflections and video colour spill
+  are controlled separately by `screen_optics` and disabled when an Iris shader pack is active.
+
+### LCD configuration
+
+- Added built-in JR East cabin and platform layouts, transfer badges, platform numbers and
+  improved handling of long routes and skipped stops. Updated the external template and simulator.
+
+- Edit routes and preview built-in LCD styles on one page. Apply keeps the panel open.
+  Switching between independent ceiling faces preserves both drafts.
+- Added Express, Route diagram, Metro, Night service and Airport layouts. Updated Classic,
+  bounded departure rows on short boards and separated clocks from long station names.
+- Drop a JSON, RMP, PNG or TXT file into the LCD editor. In the station mapping wizard,
+  Enter moves to the next unmapped stop.
+
+- Added four Melbourne platform layouts and three cabin layouts to the LCD picker.
+  Retained the train configurator, directional service names, station scan radius,
+  per-platform colors and optional station suffix hiding.
+- Multiplayer protocol revision 16 combines train profile and display updates with
+  WEB peer control and screen state removal. Update both clients and servers together.
+
+### Screen controls
+
+- Aim at a powered screen and press the rebindable G key to open an expanded view.
+  Click the WEB or writable VNC preview to type, drag and scroll. Esc releases input.
+- Added a live preview, Apply without closing, MP4 file drop, seek and volume sliders,
+  video hotkeys and an explicit new-tab button. VNC passwords are masked in both consoles.
+- Preserved address drafts across focus changes and panel rebuilds. Fixed mouse movement
+  and held-button release in the host preview and dragging in external Chromium.
+
+### WEB synchronization and security
+
+- With an empty multiplayer WEB allowlist, public web addresses are accepted subject to HTTP
+  settings; private and local targets remain restricted. A nonempty list limits allowed domains.
+- Documented default URL/state pseudo-sync separately from opt-in peer frame distribution.
+- Routed peer navigation and input through server distance, URL, access-control, and rate-limit
+  checks, including actions originating on the elected render root.
+- Replaced plaintext peer records with an HMAC-authenticated, AES-GCM-encrypted protocol; bounded
+  listener concurrency, relay fan-out, latest-frame queues, action payloads, and reconnect attempts.
+- Prevented cross-dimension UUID directory collisions and unsafe/short texture readback; multi-pane
+  sessions now fall back to pseudo-sync instead of distributing an invalid partial frame.
+- Preserved static frames across joins/reconnects and synchronized bounded Pointer Lock state while
+  keeping Escape as an unconditional local input-release path.
+- Added explicit stale-state removal and safe topology refresh without deleting screens at an
+  unloaded chunk boundary.
+
+### Reliability and build coverage
+
+- Added atomic profile/VNC persistence with backup recovery; VNC credentials are session-only by
+  default and persisted with owner-only POSIX permissions only when explicitly enabled.
+- Restricted server traffic-template uploads to operators by default and added request limits for
+  expensive or broadcast-producing endpoints.
+- Added JUnit 5 hardening tests, Linux verification/client smoke CI, an executable Unix wrapper,
+  pinned Gradle distribution checksum, and aligned NeoForge/MCEF dependency ranges.
+
 ## 1.2.1
 
 ### Secure on-demand media runtime

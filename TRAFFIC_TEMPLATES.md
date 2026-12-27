@@ -11,9 +11,25 @@ MineScreen 将交通显示拆成三个互不重复的层：
 RMP 不提供统一的实时“当前站/下一站”语义。因此导入 RMP 只替换视觉模板，不会根据
 Graphology 节点数组顺序猜测行车顺序，也不会覆盖编辑器中已有的实时交通字段。
 
+## 内置 LCD 样式
+
+在配置界面右侧点选样式。下列 ID 由模组保留，外部模板请使用其他名称。
+
+| 样式 | ID | 重点 |
+|---|---|---|
+| 经典通勤 | `builtin_transit` | 分区显示车次、站名和提示，平面屏可自定文字和背景色 |
+| 海蓝快线 | `builtin_express` | 右侧独立倒计时区 |
+| 朱红线路图 | `builtin_line` | 浅底线路、起终点与下一站 |
+| 翡翠地铁 | `builtin_metro` | 方向箭头与大号站名 |
+| 琥珀夜行 | `builtin_night` | 深底琥珀色文字与点状分隔线 |
+| 空港紫 | `builtin_airport` | 浅紫横幅和居中站名 |
+
+实时发车表保留专用表格，线路图优先使用导入的地图。车厢到站信息条的经典款保留车厢号、
+编组和时钟。其他样式使用到站版式。面板上的“ID”可以手动指定外部模板。
+
 ## 文件位置与导入
 
-在交通显示屏或三棱柱吊顶显示屏的交通模式中点击“导入 RMP / 模板 / JS”，可选择：
+在交通显示屏或三棱柱吊顶显示屏的交通模式中点击“导入”。JSON、RMP、PNG 和 TXT 也可以直接拖入。支持以下文件格式。
 
 - Rail Map Painter 官方导出的 `RMP_<时间戳>.json`；
 - 内容同为 JSON 的 `.rmp` 便利别名（这不是 RMP 官方扩展名）；
@@ -33,7 +49,7 @@ config/minescreen/traffic_templates/<template_id>/
 
 ## 动态 TXT 文稿
 
-交通显示屏设置页打开“内容与提示”，在“动态文字提示层”一行点击“导入 TXT”。TXT 不会
+在配置界面的“动态提示 · TXT”一行点击“导入 TXT”。TXT 不会
 替换基础 LCD/RMP/Station_Next 模板，而是在原画面最后绘制一条动态提示；线路、站点、ETA
 和列车动画仍会继续更新。普通交通显示屏、45°车门 LCD、60°吊顶屏和车内简要屏均可使用。
 导入后保存的是独立的受限声明式提示模板，不保存本地绝对路径；多人同步提示内容和计时参数，
@@ -81,8 +97,9 @@ Next stop: Central Harbor
 侧载资源不上传；含这些本地资源的模板仍为本地模板，其他玩家缺失时回退到内置样式。
 
 服务器将已验证清单保存在世界目录的 `minescreen/traffic_templates/`，每个最多 256 KiB，数量由
-`max_synced_traffic_templates` 限制。同名模板首次上传者可更新自己的模板，管理员可以替换任意
-模板，其他玩家不能覆盖已有 ID。
+`max_synced_traffic_templates` 限制。默认启用的 `traffic_template_upload_op_only` 只允许权限
+等级 2 的管理员新增或替换缓存；关闭该策略后，首次上传者可更新自己的模板，管理员仍可替换
+任意模板，其他玩家不能覆盖已有 ID。
 
 ## Rail Map Painter 原生 JSON
 
@@ -124,8 +141,7 @@ MineScreen 的适配器是独立实现，不复制或打包 GPL-3.0-only 的 RMP
 
 ## JavaScript 车内版面生成器
 
-导入带有 `directions.stations` 的 JS/JSON 后，车厢显示屏编辑器会提供“配置 JS 站点与
-Create 站名”。向导按模板站点逐页保存映射，例如：
+导入带有 `directions.stations` 的 JS/JSON 后，车厢显示屏编辑器会提供“站名映射”。按 Enter 可以跳到下一个未填站点，最后点击“保存全部映射”。以下是映射示例。
 
 ```json
 {

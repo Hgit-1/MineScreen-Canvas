@@ -14,6 +14,9 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import com.google.gson.JsonObject;
@@ -26,8 +29,12 @@ final class ExternalBrowserProcess implements AutoCloseable {
             .resolve("minescreen-browser-runtime").toAbsolutePath().normalize();
     private final Path executable;
     private final Path profileDirectory;
-    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
-    private Process process;
+    // Chromium startup, localhost HTTP and profile deletion must not stall Minecraft's render tick.
+    private final ExecutorService lifecycle = Executors.newSingleThreadExecutor(
+            Thread.ofPlatform().daemon().name("minescreen-browser-lifecycle").factory());
+    private final CompletableFuture<Void> started;
+    private HttpClient http;
+    private volatile Process process;
     private int port;
     private volatile boolean closed;
 
@@ -37,10 +44,18 @@ final class ExternalBrowserProcess implements AutoCloseable {
         if (!profileDirectory.startsWith(RUNTIME_ROOT)) {
             throw new IllegalStateException("Invalid browser runtime directory");
         }
-        start();
+        started = CompletableFuture.runAsync(() -> {
+            if (closed) return;
+            http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+            start();
+        }, lifecycle);
     }
 
-    PageTarget openPage(String url) {
+    CompletableFuture<PageTarget> openPage(String url) {
+        return started.thenApplyAsync(ignored -> requestPage(url), lifecycle);
+    }
+
+    private PageTarget requestPage(String url) {
         ensureAlive();
         String encoded = URLEncoder.encode(url, StandardCharsets.UTF_8).replace("+", "%20");
         URI endpoint = URI.create("http://127.0.0.1:" + port + "/json/new?" + encoded);
@@ -68,7 +83,7 @@ final class ExternalBrowserProcess implements AutoCloseable {
     }
 
     void closePage(String id) {
-        if (id == null || id.isBlank() || port <= 0) return;
+        if (closed || id == null || id.isBlank() || port <= 0) return;
         try {
             http.sendAsync(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
                     + "/json/close/" + id)).timeout(Duration.ofSeconds(3)).GET().build(),
@@ -78,7 +93,10 @@ final class ExternalBrowserProcess implements AutoCloseable {
     }
 
     boolean alive() {
-        return !closed && process != null && process.isAlive();
+        if (closed || started.isCompletedExceptionally()) return false;
+        if (!started.isDone()) return true;
+        Process current = process;
+        return current != null && current.isAlive();
     }
 
     private void start() {
@@ -86,12 +104,13 @@ final class ExternalBrowserProcess implements AutoCloseable {
             Files.createDirectories(profileDirectory);
             if (!tryStart("--headless=new")) {
                 closeProcess();
+                if (closed) return;
                 Files.deleteIfExists(profileDirectory.resolve("DevToolsActivePort"));
                 if (!tryStart("--headless")) {
                     throw new IllegalStateException("Installed browser does not expose a compatible headless endpoint");
                 }
             }
-        } catch (IOException exception) {
+        } catch (IOException | RuntimeException exception) {
             closeProcess();
             throw new IllegalStateException("Unable to start compatibility browser", exception);
         }
@@ -103,12 +122,16 @@ final class ExternalBrowserProcess implements AutoCloseable {
                 "--user-data-dir=" + profileDirectory,
                 "--no-first-run", "--no-default-browser-check", "--disable-extensions",
                 "--disable-sync", "--disable-quic", "--mute-audio", "--hide-scrollbars",
+                // This isolated headless window is never foreground on the Windows desktop.
+                // MineScreen controls capture visibility independently of OS window occlusion.
+                "--disable-backgrounding-occluded-windows",
                 "about:blank"));
+        if (closed) return false;
         process = new ProcessBuilder(command).redirectOutput(ProcessBuilder.Redirect.DISCARD)
                 .redirectError(ProcessBuilder.Redirect.DISCARD).start();
         Path activePort = profileDirectory.resolve("DevToolsActivePort");
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10L);
-        while (System.nanoTime() < deadline && process.isAlive()) {
+        while (!closed && System.nanoTime() < deadline && process.isAlive()) {
             if (Files.isRegularFile(activePort)) {
                 try {
                     List<String> lines = Files.readAllLines(activePort, StandardCharsets.UTF_8);
@@ -150,9 +173,18 @@ final class ExternalBrowserProcess implements AutoCloseable {
     }
 
     @Override
-    public void close() {
+    public synchronized void close() {
+        if (closed) return;
         closed = true;
+        Process current = process;
+        if (current != null) current.destroy();
+        lifecycle.execute(this::cleanup);
+        lifecycle.shutdown();
+    }
+
+    private void cleanup() {
         closeProcess();
+        if (http != null) http.shutdownNow();
         if (!profileDirectory.startsWith(RUNTIME_ROOT)) return;
         try (java.util.stream.Stream<Path> paths = Files.walk(profileDirectory)) {
             paths.sorted(Comparator.reverseOrder()).forEach(path -> {

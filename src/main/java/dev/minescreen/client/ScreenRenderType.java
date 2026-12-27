@@ -42,7 +42,8 @@ public final class ScreenRenderType {
         RenderType.CompositeState state = RenderType.CompositeState.builder()
                 .setShaderState(new RenderStateShard.ShaderStateShard(
                         net.minecraft.client.renderer.GameRenderer::getPositionTexColorShader))
-                .setTextureState(new RenderStateShard.TextureStateShard(texture, false, false))
+                .setTextureState(new RenderStateShard.TextureStateShard(texture,
+                        texture.getPath().startsWith("external_video/"), false))
                 .setTransparencyState(RenderStateShard.NO_TRANSPARENCY)
                 .setLightmapState(RenderStateShard.NO_LIGHTMAP)
                 .setOverlayState(RenderStateShard.NO_OVERLAY)

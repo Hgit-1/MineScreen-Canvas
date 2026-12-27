@@ -2,175 +2,177 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>MineScreen · JR-East-inspired LCD Demo</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MineScreen · E235 山手线车内 LCD</title>
   <style>
-    :root { color-scheme: dark;
-      font-family: "Noto Sans JP", "Yu Gothic UI", "Yu Gothic", Meiryo, "Segoe UI", sans-serif; }
+    :root { color-scheme: dark; font: 15px/1.5 system-ui, sans-serif; background: #10141a; color: #f4f6fa; }
     * { box-sizing: border-box; }
-    body { margin: 0; min-height: 100vh; display: grid; place-items: center;
-      background: radial-gradient(circle at 50% 0%, #223847, #0b1116 65%); color: #e8f0f4; }
-    main { width: min(1100px, 96vw); }
-    h1 { margin: 0 0 8px; font-size: clamp(20px, 3vw, 32px); font-weight: 650; }
-    .note { color: #a9bbc6; margin-bottom: 18px; line-height: 1.6; }
-    .device { padding: 18px; border-radius: 22px; background: linear-gradient(#222c32, #10161a);
-      border: 1px solid #44535c; box-shadow: 0 24px 70px #000b, inset 0 1px #ffffff18; }
-    canvas { display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 8px;
-      background: #f4f7f8; box-shadow: 0 0 28px #8fffc733; }
-    .controls { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; align-items: center; }
-    button, label { border: 1px solid #4a606d; border-radius: 9px; background: #19242b;
-      color: #edf5f7; padding: 9px 14px; font: inherit; }
-    button:hover { background: #24343d; border-color: #63dda0; cursor: pointer; }
-    label { display: flex; gap: 8px; align-items: center; }
-    #status { margin-left: auto; color: #88dcae; }
-    code { color: #8de6b5; }
+    body { margin: 0; }
+    main { width: min(1200px, 96vw); margin: 24px auto; }
+    h1 { font-size: clamp(20px, 3vw, 28px); margin: 0; border-left: 7px solid #91d538; padding-left: 13px; }
+    .controls, header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 14px 0; }
+    header { justify-content: space-between; }
+    canvas { display: block; width: 100%; background: #f5f7fc; outline: 1px solid #393f47; }
+    button, select { background: #20262f; border: 1px solid #414b59; border-radius: 6px;
+      color: inherit; font: inherit; padding: 8px 12px; cursor: pointer; }
+    button:hover, select:hover { border-color: #91d538; }
+    button:active { background: #3c4856; }
+    label { cursor: pointer; }
+    input { accent-color: #91d538; }
+    #status { color: #c4e799; }
+    #export { margin-left: auto; }
+    p { font-size: 14px; color: #acb7c4; }
   </style>
 </head>
 <body>
 <main>
-  <h1>JR-East-inspired 车内 LCD 示例</h1>
-  <div class="note">原创演示版面，不含 JR 东日本标志、官方字体或生产屏幕素材。直接双击本文件即可预览；
-    MineScreen 中导入同目录的 <code>jr_east_lcd_generator.js</code>。</div>
-  <section class="device"><canvas id="screen" width="1280" height="720"></canvas></section>
+  <header><h1>E235 系 · 山手线车内 LCD</h1><span id="status" role="status">本地演示</span></header>
+  <canvas id="screen" width="1280" height="720" lang="ja" aria-label="列车到站与换乘信息"></canvas>
   <div class="controls">
-    <button id="random">随机模拟线路</button>
-    <button id="next">下一站</button>
-    <button id="language">日/英切换</button>
-    <button id="page">页面样式</button>
-    <button id="server">连接本地服务端</button>
-    <label><input id="auto" type="checkbox" checked> 自动到站</label>
-    <span id="status">本地演示</span>
+    <select id="page" aria-label="页面样式">
+      <option value="time">弧形到站</option><option value="next">逐站路线</option>
+      <option value="loop">全线总览</option><option value="platform">站台设施</option>
+    </select>
+    <select id="language" aria-label="显示语言">
+      <option value="mixed">日英混排</option><option value="japanese">日文</option>
+      <option value="english">英文</option><option value="kana">假名</option>
+    </select>
+    <select id="station" aria-label="当前车站"></select>
+    <button id="next">下一站</button><button id="random">随机起点</button>
+    <label><input id="auto" type="checkbox"> 自动到站</label>
+    <label><input id="rotate" type="checkbox"> 轮播页面</label>
+    <button id="server">连接本地服务端</button><button id="export">导出当前页 JSON</button>
   </div>
+  <p>原创示意图，时间、换乘与站台设施仅供演示。可在 MineScreen 交通编辑器导入当前页 JSON，或导入 jr_east_lcd_generator.js 使用默认页。</p>
 </main>
 <script src="jr_east_lcd_generator.js"></script>
 <script>
-  const canvas = document.getElementById('screen');
+  const demo = JrEastLcdDemo;
+  const $ = id => document.getElementById(id);
+  const canvas = $('screen');
   const context = canvas.getContext('2d');
-  const statusNode = document.getElementById('status');
   const query = new URLSearchParams(location.search);
-  const requestedMode = ['english', 'japanese', 'kana'].includes(query.get('mode'))
-    ? query.get('mode') : 'english';
-  const requestedPage = ['next', 'loop', 'time'].includes(query.get('page'))
-    ? query.get('page') : 'loop';
-  let route = JrEastLcdDemo.allStations;
-  let template = JrEastLcdDemo.createTemplateFromRoute(route, 1, 20260726,
-    requestedMode, requestedPage);
-  let state = {...template.traffic};
-  let routeIndex = template.demo.next_index;
-  let mode = template.demo.mode;
-  let page = template.demo.page;
+  const statusNode = $('status');
+  const defaults = demo.createTemplate(20260726).demo;
+  const route = demo.allStations;
+  for (const stop of route) $('station').add(new Option(`JY ${stop.code}   ${stop.ja}`, stop.code));
+  $('station').value = route.find(s => +s.code === +query.get('station'))?.code || route[defaults.next_index - 1].code;
+  $('language').value = demo.modes.includes(query.get('mode')) ? query.get('mode') : defaults.mode;
+  $('page').value = demo.pages.includes(query.get('page')) ? query.get('page') : defaults.page;
+  $('auto').checked = query.get('static') !== '1' && !query.has('station');
+  let template;
   let serverTimer = null;
 
-  function resolveText(text) {
-    return String(text || '').replace(/\$\{(line|destination|current|next|eta|status)\}/g,
-      (_, key) => state[key] || '');
-  }
-
-  // MineScreen manifests use ARGB (#AARRGGBB); Canvas CSS uses RGBA (#RRGGBBAA).
+  // MineScreen uses ARGB; CSS uses RGBA.
   function cssColor(value) {
-    const color = String(value || '#FFFFFFFF');
-    return /^#[0-9a-f]{8}$/i.test(color) ? `#${color.slice(3)}${color.slice(1, 3)}` : color;
+    return /^#[0-9a-f]{8}$/i.test(value) ? `#${value.slice(3)}${value.slice(1, 3)}` : value;
   }
 
   function render() {
     const w = canvas.width, h = canvas.height;
     context.clearRect(0, 0, w, h);
-    context.textBaseline = 'top';
-    context.lineCap = 'round';
-    context.lineJoin = 'round';
+    context.textBaseline = 'middle';
+    context.lineCap = 'butt';
     for (const element of template.elements) {
-      context.fillStyle = cssColor(element.color);
-      context.strokeStyle = cssColor(element.color);
+      context.fillStyle = context.strokeStyle = cssColor(element.color);
+      const x = element.x * w, y = element.y * h;
       if (element.type === 'rect') {
-        context.fillRect(element.x * w, element.y * h, element.width * w, element.height * h);
+        context.fillRect(x, y, element.width * w, element.height * h);
       } else if (element.type === 'ellipse') {
         context.beginPath();
-        context.ellipse((element.x + element.width / 2) * w,
-          (element.y + element.height / 2) * h,
+        context.ellipse(x + element.width * w / 2, y + element.height * h / 2,
           element.width * w / 2, element.height * h / 2, 0, 0, Math.PI * 2);
         context.fill();
       } else if (element.type === 'line') {
-        context.lineWidth = Math.max(1, (Number(element.size) || 1) * h / 360);
-        context.beginPath(); context.moveTo(element.x * w, element.y * h);
+        context.lineWidth = element.size * h / 180;
+        context.beginPath(); context.moveTo(x, y);
         context.lineTo(element.x2 * w, element.y2 * h); context.stroke();
       } else if (element.type === 'text') {
-        const size = Math.max(8, (Number(element.size) || 1) * h / 20);
-        context.font = `${element.bold ? 700 : 500} ${size}px "Noto Sans JP", "Yu Gothic UI", ` +
-          `"Yu Gothic", Meiryo, "Segoe UI", sans-serif`;
+        const size = element.size * h / 20;
+        const value = element.text.replace(/\$\{(line|destination|current|next|eta|status)\}/g,
+          (_, key) => template.traffic[key] || '');
         context.save();
-        context.translate(element.x * w, element.y * h);
-        context.rotate((Number(element.rotation) || 0) * Math.PI / 180);
-        context.textAlign = element.align || 'left';
-        const value = resolveText(element.text);
+        context.font = `${element.bold ? 700 : 500} ${size}px Arial, "Noto Sans CJK JP", "Yu Gothic", Meiryo, sans-serif`;
+        context.translate(x, y);
+        context.rotate(element.rotation * Math.PI / 180);
+        context.textAlign = element.align;
         if (element.vertical) {
-          [...value].slice(0, 32).forEach((glyph, index) =>
-            context.fillText(glyph, 0, index * size * 1.02));
+          [...value].forEach((glyph, i) => context.fillText(glyph, 0, (i * 1.12 + 0.5) * size));
+        } else if (size > 100 && /^[一-龯]{2}$/.test(value)) {
+          // Two-kanji station names use the broad tracking of the E235 header.
+          context.fillText(value[0], -size * 0.96, size * 0.54);
+          context.fillText(value[1], size * 0.96, size * 0.54);
         } else {
-          context.fillText(value, 0, 0);
+          context.fillText(value, 0, size * 0.54, element.max_width * w);
         }
         context.restore();
       }
     }
+    canvas.setAttribute('aria-label', `${template.traffic.current} → ${template.traffic.next}`);
   }
 
-  function resetRandom() {
-    const seed = Date.now();
-    route = JrEastLcdDemo.chooseRoute(seed);
-    routeIndex = 1;
-    template = JrEastLcdDemo.createTemplateFromRoute(route, routeIndex, seed, mode, page);
-    state = {...template.traffic};
-    statusNode.textContent = `本地随机起点 · 完整 ${route.length} 站`; render();
-  }
-
-  function nextStation() {
-    routeIndex = Math.min(routeIndex + 1, route.length - 1);
-    template = JrEastLcdDemo.createTemplateFromRoute(route, routeIndex, template.demo.seed, mode, page);
-    state = {...template.traffic};
-    state.eta = routeIndex === route.length - 1 ? 'Arrived' : `${1 + Math.floor(Math.random() * 4)} min`;
-    state.status = routeIndex === route.length - 1 ? 'Terminus' : 'On time';
-    if (routeIndex === route.length - 1) setTimeout(resetRandom, 1800);
-    render();
-  }
-
-  function cycleLanguage() {
-    mode = mode === 'english' ? 'japanese' : mode === 'japanese' ? 'kana' : 'english';
-    template = JrEastLcdDemo.createTemplateFromRoute(route, routeIndex, template.demo.seed, mode, page);
-    state = {...template.traffic};
-    statusNode.textContent = `显示语言：${mode}`;
-    render();
-  }
-
-  function cyclePage() {
-    page = page === 'next' ? 'loop' : page === 'loop' ? 'time' : 'next';
-    template = JrEastLcdDemo.createTemplateFromRoute(route, routeIndex, template.demo.seed, mode, page);
-    state = {...template.traffic}; statusNode.textContent = `页面样式：${page}`; render();
-  }
-
-  async function connectServer() {
+  function local() {
     clearInterval(serverTimer);
+    serverTimer = null;
+    $('server').textContent = '连接本地服务端';
+    template = demo.createTemplateFromRoute(route, +$('station').value, defaults.seed,
+      $('language').value, $('page').value);
+    statusNode.textContent = `本地演示 · ${template.traffic.current} → ${template.traffic.next}`;
+    render();
+  }
+
+  function advance() {
+    $('station').selectedIndex = ($('station').selectedIndex + 1) % route.length;
+    local();
+  }
+
+  function connectServer() {
+    if (serverTimer !== null) return local();
+    $('server').textContent = '断开服务端';
+    const timer = serverTimer = setInterval(poll, 1000);
     async function poll() {
       try {
         const response = await fetch('http://127.0.0.1:8765/state', {cache: 'no-store'});
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const packet = await response.json();
-        template = packet.template; state = packet.traffic;
-        route = template.demo.stations; routeIndex = template.demo.next_index;
-        mode = template.demo.mode;
-        page = template.demo.page;
-        statusNode.textContent = '已连接 localhost:8765'; render();
-      } catch (error) { statusNode.textContent = `服务端未连接：${error.message}`; }
+        if (timer !== serverTimer) return;
+        template = packet.template;
+        template.traffic = packet.traffic;
+        const data = template.demo;
+        $('station').value = data.stations[data.next_index - 1].code;
+        $('language').value = data.mode;
+        $('page').value = data.page;
+        statusNode.textContent = '已连接 localhost:8765';
+        render();
+      } catch (error) {
+        if (timer === serverTimer) statusNode.textContent = `服务端未连接：${error.message}`;
+      }
     }
-    await poll(); serverTimer = setInterval(poll, 1000);
+    poll();
   }
 
-  document.getElementById('random').onclick = resetRandom;
-  document.getElementById('next').onclick = nextStation;
-  document.getElementById('language').onclick = cycleLanguage;
-  document.getElementById('page').onclick = cyclePage;
-  document.getElementById('server').onclick = connectServer;
-  if (query.get('static') === '1') document.getElementById('auto').checked = false;
-  setInterval(() => { if (document.getElementById('auto').checked && !serverTimer) nextStation(); }, 3500);
-  render();
+  $('export').onclick = () => {
+    const {demo: data, ...manifest} = template;
+    manifest.id = `jy_e235_${data.page}_${data.mode}_${$('station').value}`;
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(manifest)], {type: 'application/json'}));
+    link.download = `${manifest.id}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  };
+  $('random').onclick = () => { $('station').value = demo.chooseRoute(Date.now())[0].code; local(); };
+  $('next').onclick = advance;
+  $('station').onchange = $('language').onchange = $('page').onchange = local;
+  $('server').onclick = connectServer;
+  setInterval(() => {
+    if (serverTimer !== null) return;
+    if ($('rotate').checked) {
+      $('page').selectedIndex = ($('page').selectedIndex + 1) % demo.pages.length;
+      if ($('page').selectedIndex || !$('auto').checked) return local();
+    }
+    if ($('auto').checked) advance();
+  }, 5000);
+  local();
 </script>
 </body>
 </html>

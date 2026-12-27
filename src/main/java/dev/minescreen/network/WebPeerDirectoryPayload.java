@@ -58,7 +58,10 @@ public record WebPeerDirectoryPayload(UUID screenId, UUID token, List<Peer> peer
 
     public record Peer(UUID playerId, String host, int port) {
         public Peer {
+            java.net.InetAddress address = IpLiteral.parse(host);
             if (host == null || host.isBlank() || host.length() > 255
+                    || address == null || address.isAnyLocalAddress()
+                    || address.isMulticastAddress()
                     || port < 1 || port > 65535) {
                 throw new IllegalArgumentException("Invalid WEB peer endpoint");
             }

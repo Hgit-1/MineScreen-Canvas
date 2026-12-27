@@ -22,6 +22,7 @@ import com.simibubi.create.content.trains.schedule.destination.DestinationInstru
 import com.simibubi.create.content.trains.station.GlobalStation;
 import com.simibubi.create.content.trains.station.StationBlockEntity;
 
+import dev.minescreen.CarriageStopWindow;
 import dev.minescreen.compat.CreateTrainScheduleServerCompat;
 import dev.minescreen.TrainProfileRuntimeData;
 import dev.minescreen.TrainServiceProfile;
@@ -342,13 +343,13 @@ public final class CreateTrainScheduleServerBridge
         if (startIdx < 0) startIdx = 0;
         List<String> result = new ArrayList<>();
         if (circuit) {
-            for (int step = 0; step < n && result.size() < 32; step++) {
+            for (int step = 0; step < n && result.size() < CarriageStopWindow.LIMIT; step++) {
                 TrainServiceProfile.RouteStopEntry entry = chain.get((startIdx + step) % n);
                 result.add(entry.skipped() ? "~" + entry.stationName() : entry.stationName());
             }
         } else {
-            int from = fullLegForCarriage ? 0 : startIdx;
-            for (int i = from; i < n && result.size() < 32; i++) {
+            int from = fullLegForCarriage ? CarriageStopWindow.first(n, startIdx) : startIdx;
+            for (int i = from; i < n && result.size() < CarriageStopWindow.LIMIT; i++) {
                 TrainServiceProfile.RouteStopEntry entry = chain.get(i);
                 result.add(entry.skipped() ? "~" + entry.stationName() : entry.stationName());
             }
@@ -675,17 +676,20 @@ public final class CreateTrainScheduleServerBridge
             if (endpoints.loop()) {
                 List<String> stops = new ArrayList<>();
                 addExactStop(stops, scheduledStops.get(activeIdx).name());
-                for (int step = 1; step < cycleLen && stops.size() < 24; step++) {
+                for (int step = 1; step < cycleLen && stops.size() < CarriageStopWindow.LIMIT; step++) {
                     int idx = (activeIdx + step) % cycleLen;
                     String stopName = scheduledStops.get(idx).name();
                     if (sameStation(stopName, scheduledStops.get(activeIdx).name())) break;
                     addExactStop(stops, stopName);
                 }
-                return expandIntermediateSkippedStops(train, stops, allTrains);
+                return expandIntermediateSkippedStops(train, stops, allTrains,
+                        CarriageStopWindow.skipBudget(stops.size()));
             }
             boolean[] apices = findTurnaroundApices(scheduledStops, cycleLen, schedule.cyclic,
                     turnaroundStations);
-            boolean approachingApex = apices[activeIdx] && train.getCurrentStation() == null;
+            // Entry zero of a non-cyclic schedule has no inbound leg.
+            boolean approachingApex = apices[activeIdx] && (schedule.cyclic || activeIdx > 0)
+                    && train.getCurrentStation() == null;
             int originIdx = activeIdx;
             if (!apices[activeIdx] || approachingApex) {
                 for (int step = 1; step < cycleLen; step++) {
@@ -712,17 +716,22 @@ public final class CreateTrainScheduleServerBridge
                     }
                 }
             }
+            // Both ends can straddle entry zero of a cyclic out-and-back schedule. Work in
+            // offsets along this leg so a late active stop is never lost to the packet limit.
+            int length = Math.floorMod(destIdx - originIdx, cycleLen) + 1;
+            if (length == 1 && schedule.cyclic) length = cycleLen;
+            int active = Math.floorMod(activeIdx - originIdx, cycleLen);
+            int first = CarriageStopWindow.first(length, active);
             List<String> stops = new ArrayList<>();
-            addExactStop(stops, scheduledStops.get(originIdx).name());
-            for (int step = 1; step <= cycleLen && stops.size() < 24; step++) {
+            for (int step = first; step < length && stops.size() < CarriageStopWindow.LIMIT; step++) {
                 int idx = schedule.cyclic
                         ? (originIdx + step) % cycleLen
                         : originIdx + step;
                 if (idx >= cycleLen) break;
                 addExactStop(stops, scheduledStops.get(idx).name());
-                if (idx == destIdx) break;
             }
-            return expandIntermediateSkippedStops(train, stops, allTrains);
+            return expandIntermediateSkippedStops(train, stops, allTrains,
+                    CarriageStopWindow.skipBudget(stops.size()));
         } catch (RuntimeException ignored) {
             return new ArrayList<>();
         }
@@ -1228,7 +1237,12 @@ public final class CreateTrainScheduleServerBridge
      */
     private static List<String> expandIntermediateSkippedStops(Train train,
             List<String> stoppingStops, java.util.Collection<Train> allTrains) {
-        if (stoppingStops == null || stoppingStops.size() < 2) {
+        return expandIntermediateSkippedStops(train, stoppingStops, allTrains, 32);
+    }
+
+    private static List<String> expandIntermediateSkippedStops(Train train,
+            List<String> stoppingStops, java.util.Collection<Train> allTrains, int skipBudget) {
+        if (stoppingStops == null || stoppingStops.size() < 2 || skipBudget == 0) {
             return stoppingStops == null ? List.of() : stoppingStops;
         }
         Set<String> scheduledNetworkBases = collectScheduledBaseStations(allTrains);
@@ -1241,6 +1255,11 @@ public final class CreateTrainScheduleServerBridge
         for (int i = 0; i < stoppingStops.size() - 1 && expanded.size() < 32; i++) {
             String fromStop = stoppingStops.get(i);
             String toStop = stoppingStops.get(i + 1);
+            // Inferred pass-through points must not displace an actual scheduled stop.
+            if (skipBudget == 0) {
+                addExactStop(expanded, toStop);
+                continue;
+            }
             GlobalStation nextStation = train != null && train.graph != null
                     ? CreateStationPathEstimator.resolveNext(train.graph, toStop, prevStation)
                     : null;
@@ -1260,7 +1279,7 @@ public final class CreateTrainScheduleServerBridge
                 }
             }
             for (String skipName : skipped) {
-                if (expanded.size() >= 31) break;
+                if (expanded.size() >= 31 || skipBudget == 0) break;
                 if (isTemporaryAssemblyStationName(skipName)) continue;
                 boolean alreadyStopping = false;
                 for (String stop : stoppingStops) {
@@ -1269,9 +1288,7 @@ public final class CreateTrainScheduleServerBridge
                         break;
                     }
                 }
-                if (!alreadyStopping) {
-                    addSkippedStop(expanded, skipName);
-                }
+                if (!alreadyStopping && addSkippedStop(expanded, skipName)) skipBudget--;
             }
             addExactStop(expanded, toStop);
             if (nextStation != null) prevStation = nextStation;
@@ -1419,16 +1436,16 @@ public final class CreateTrainScheduleServerBridge
         return d1 > 0.5D && d2 > 0.5D && (d1 + d2) <= totalDist + tolerance;
     }
 
-    private static void addSkippedStop(List<String> stops, String station) {
+    private static boolean addSkippedStop(List<String> stops, String station) {
         String value = safe(station).trim();
         if (value.startsWith("~")) value = value.substring(1).trim();
-        if (value.isBlank() || value.indexOf('*') >= 0 || value.indexOf('?') >= 0) return;
+        if (value.isBlank() || value.indexOf('*') >= 0 || value.indexOf('?') >= 0) return false;
         for (String existing : stops) {
             String cleanExisting = existing.startsWith("~")
                     ? existing.substring(1).trim() : existing;
-            if (sameBaseStation(cleanExisting, value)) return;
+            if (sameBaseStation(cleanExisting, value)) return false;
         }
-        stops.add("~" + value);
+        return stops.add("~" + value);
     }
 
     private static int countSkippedStops(List<String> stops) {
