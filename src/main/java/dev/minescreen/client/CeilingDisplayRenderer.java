@@ -92,15 +92,17 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
         // sleek connected outer bezel frames on both sloping display faces.
         VertexConsumer housing = buffers.getBuffer(RenderType.textBackground());
         Matrix4f pose = poseStack.last().pose();
-        solidQuad(housing, pose, ceilingAStart, ceilingAEnd, ceilingBEnd, ceilingBStart, HOUSING_LIGHT);
-        solidQuad(housing, pose, ceilingAStart, ceilingAEnd, ridgeEnd, ridgeStart, HOUSING_DARK);
-        solidQuad(housing, pose, ridgeStart, ridgeEnd, ceilingBEnd, ceilingBStart, HOUSING_DARK);
-        solidTriangle(housing, pose, ceilingAStart, ceilingBStart, ridgeStart, HOUSING_MAIN);
-        solidTriangle(housing, pose, ceilingAEnd, ceilingBEnd, ridgeEnd, HOUSING_MAIN);
+        doubleSidedQuad(housing, pose, ceilingAStart, ceilingAEnd, ceilingBEnd, ceilingBStart, HOUSING_LIGHT);
+        doubleSidedQuad(housing, pose, ceilingAStart, ceilingAEnd, ridgeEnd, ridgeStart, HOUSING_DARK);
+        doubleSidedQuad(housing, pose, ridgeStart, ridgeEnd, ceilingBEnd, ceilingBStart, HOUSING_DARK);
+        doubleSidedTriangle(housing, pose, ceilingAStart, ceilingBStart, ridgeStart, HOUSING_MAIN);
+        doubleSidedTriangle(housing, pose, ceilingAEnd, ceilingBEnd, ridgeEnd, HOUSING_MAIN);
+        Vec3 normal0 = cross.scale(-Math.sqrt(3.0D) * 0.5D).add(up.scale(-0.5D)).normalize();
+        Vec3 normal1 = cross.scale(Math.sqrt(3.0D) * 0.5D).add(up.scale(-0.5D)).normalize();
         renderBezelFrame(poseStack, buffers, ridgeStart, ceilingAStart, axis, group.length(),
-                cross.scale(-1), 0.045D, 0.042D);
+                normal0, 0.045D, 0.038D);
         renderBezelFrame(poseStack, buffers, ridgeEnd, ceilingBEnd, axis.scale(-1), group.length(),
-                cross, 0.045D, 0.042D);
+                normal1, 0.045D, 0.038D);
         renderSide(display, group, 0, sideA, ridgeStart, ceilingAStart, axis, cross.scale(-1),
                 poseStack, buffers);
         renderSide(display, group, 1, sideB, ridgeEnd, ceilingBEnd, axis.scale(-1), cross,
@@ -136,11 +138,11 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
 
         VertexConsumer housing = buffers.getBuffer(RenderType.textBackground());
         Matrix4f pose = poseStack.last().pose();
-        solidQuad(housing, pose, cornerStart, cornerEnd, topEnd, topStart, HOUSING_LIGHT);
-        solidQuad(housing, pose, bottomStart, bottomEnd, cornerEnd, cornerStart, HOUSING_DARK);
-        solidQuad(housing, pose, bottomStart, bottomEnd, topEnd, topStart, HOUSING_DARK);
-        solidTriangle(housing, pose, cornerStart, topStart, bottomStart, HOUSING_MAIN);
-        solidTriangle(housing, pose, cornerEnd, topEnd, bottomEnd, HOUSING_MAIN);
+        doubleSidedQuad(housing, pose, cornerStart, cornerEnd, topEnd, topStart, HOUSING_LIGHT);
+        doubleSidedQuad(housing, pose, bottomStart, bottomEnd, cornerEnd, cornerStart, HOUSING_DARK);
+        doubleSidedQuad(housing, pose, bottomStart, bottomEnd, topEnd, topStart, HOUSING_DARK);
+        doubleSidedTriangle(housing, pose, cornerStart, topStart, bottomStart, HOUSING_MAIN);
+        doubleSidedTriangle(housing, pose, cornerEnd, topEnd, bottomEnd, HOUSING_MAIN);
         renderBezelFrame(poseStack, buffers, bottomStart, topStart, right, group.length(),
                 normal, 0.045D, 0.042D);
 
@@ -1445,17 +1447,24 @@ public final class CeilingDisplayRenderer implements BlockEntityRenderer<Ceiling
         Vec3 p101 = p100.add(zVec);
         Vec3 p011 = p010.add(zVec);
         Vec3 p111 = p110.add(zVec);
-        solidQuad(consumer, pose, p001, p101, p111, p011, HOUSING_LIGHT);
-        solidQuad(consumer, pose, p000, p010, p110, p100, HOUSING_DARK);
-        solidQuad(consumer, pose, p010, p011, p111, p110, HOUSING_LIGHT);
-        solidQuad(consumer, pose, p000, p100, p101, p001, HOUSING_DARK);
-        solidQuad(consumer, pose, p000, p001, p011, p010, HOUSING_MAIN);
-        solidQuad(consumer, pose, p100, p110, p111, p101, HOUSING_MAIN);
+        doubleSidedQuad(consumer, pose, p001, p101, p111, p011, HOUSING_LIGHT);
+        doubleSidedQuad(consumer, pose, p000, p010, p110, p100, HOUSING_DARK);
+        doubleSidedQuad(consumer, pose, p010, p011, p111, p110, HOUSING_LIGHT);
+        doubleSidedQuad(consumer, pose, p000, p100, p101, p001, HOUSING_DARK);
+        doubleSidedQuad(consumer, pose, p000, p001, p011, p010, HOUSING_MAIN);
+        doubleSidedQuad(consumer, pose, p100, p110, p111, p101, HOUSING_MAIN);
     }
 
-    private static void solidTriangle(VertexConsumer consumer, Matrix4f pose,
+    private static void doubleSidedTriangle(VertexConsumer consumer, Matrix4f pose,
             Vec3 a, Vec3 b, Vec3 c, int color) {
         solidQuad(consumer, pose, a, b, c, c, color);
+        solidQuad(consumer, pose, c, b, a, a, color);
+    }
+
+    private static void doubleSidedQuad(VertexConsumer consumer, Matrix4f pose,
+            Vec3 a, Vec3 b, Vec3 c, Vec3 d, int color) {
+        solidQuad(consumer, pose, a, b, c, d, color);
+        solidQuad(consumer, pose, d, c, b, a, color);
     }
 
     private static void solidQuad(VertexConsumer consumer, Matrix4f pose, Vec3 a, Vec3 b, Vec3 c,
