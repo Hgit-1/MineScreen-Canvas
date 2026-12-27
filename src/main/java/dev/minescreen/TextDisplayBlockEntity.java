@@ -91,6 +91,24 @@ public final class TextDisplayBlockEntity extends BlockEntity {
         }
     }
 
+    @Override
+    public void onLoad() {
+        super.onLoad();
+        if (level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
+            serverLevel.getServer().execute(() -> {
+                if (!isRemoved() && serverLevel.isLoaded(worldPosition)) {
+                    BlockState current = serverLevel.getBlockState(worldPosition);
+                    if (current.getBlock() instanceof TextDisplayBlock block) {
+                        BlockState synced = block.syncConnections(serverLevel, worldPosition, current);
+                        if (synced != current) {
+                            serverLevel.setBlock(worldPosition, synced, Block.UPDATE_CLIENTS);
+                        }
+                    }
+                }
+            });
+        }
+    }
+
     public String text() {
         return text;
     }

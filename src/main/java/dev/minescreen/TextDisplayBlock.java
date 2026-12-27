@@ -115,6 +115,10 @@ public final class TextDisplayBlock extends BaseEntityBlock {
         return MountMode.CENTER;
     }
 
+    public BlockState syncConnections(BlockGetter level, BlockPos pos, BlockState state) {
+        return withConnections(level, pos, state);
+    }
+
     private BlockState withConnections(BlockGetter level, BlockPos pos, BlockState state) {
         Direction facing = state.getValue(FACING);
         MountMode mount = state.getValue(MOUNT);
