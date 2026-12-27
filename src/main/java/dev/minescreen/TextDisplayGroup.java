@@ -19,6 +19,10 @@ public record TextDisplayGroup(BlockPos master, Direction facing, Set<BlockPos> 
         return tiles.contains(pos);
     }
 
+    public boolean isRectangular() {
+        return tiles.size() == columns * rows;
+    }
+
     public int column(BlockPos pos) {
         return ScreenGeometry.coordinate(pos, ScreenGeometry.rightDirection(facing)) - minRight;
     }

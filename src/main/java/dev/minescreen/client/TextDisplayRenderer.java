@@ -60,7 +60,8 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
             return;
         }
         TextDisplayGroup group = TextDisplayGroupManager.groupAt(level, display.getBlockPos());
-        if (group == null || !group.master().equals(display.getBlockPos())) {
+        if (group == null || !group.master().equals(display.getBlockPos())
+                || !group.isRectangular()) {
             return;
         }
         renderSurface(display, group, level, false, partialTick, poseStack, buffers);
