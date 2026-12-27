@@ -163,8 +163,8 @@ public final class TextDisplayBlock extends BaseEntityBlock {
         Direction facing = state.getValue(FACING);
         if (state.getValue(MOUNT) == MountMode.CENTER) {
             return switch (facing) {
-                case EAST, WEST -> box(5.6D, 0.0D, 0.0D, 10.4D, 16.0D, 16.0D);
-                default -> box(0.0D, 0.0D, 5.6D, 16.0D, 16.0D, 10.4D);
+                case EAST, WEST -> box(5.4D, 0.0D, 0.0D, 10.6D, 16.0D, 16.0D);
+                default -> box(0.0D, 0.0D, 5.4D, 16.0D, 16.0D, 10.6D);
             };
         }
         return switch (facing) {

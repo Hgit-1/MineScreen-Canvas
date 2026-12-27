@@ -67,38 +67,6 @@
           "texture": "#panel"
         }
       }
-    },
-    {
-      "from": [
-        0.01,
-        0.01,
-        9
-      ],
-      "to": [
-        15.99,
-        15.99,
-        9.25
-      ],
-      "faces": {
-        "down": {
-          "texture": "#panel"
-        },
-        "up": {
-          "texture": "#panel"
-        },
-        "north": {
-          "texture": "#panel"
-        },
-        "south": {
-          "texture": "#panel"
-        },
-        "west": {
-          "texture": "#panel"
-        },
-        "east": {
-          "texture": "#panel"
-        }
-      }
     }
   ]
 }
