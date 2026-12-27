@@ -1,0 +1,7 @@
+{
+  "parent": "minescreen:block/text_display_wall_core_base",
+  "textures": {
+    "frame": "minescreen:block/display_frame",
+    "panel": "minescreen:block/controller_panel"
+  }
+}

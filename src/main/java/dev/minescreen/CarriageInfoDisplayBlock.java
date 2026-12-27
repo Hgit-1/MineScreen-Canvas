@@ -51,8 +51,18 @@ public final class CarriageInfoDisplayBlock extends BaseEntityBlock {
 
     @Override
     public BlockState getStateForPlacement(BlockPlaceContext context) {
-        return defaultBlockState().setValue(FACING,
-                context.getHorizontalDirection().getOpposite());
+        Direction clickedFace = context.getClickedFace();
+        BlockState clickedState = context.getLevel()
+                .getBlockState(context.getClickedPos().relative(clickedFace.getOpposite()));
+        Direction facing;
+        if (clickedState.is(this) && clickedFace.getAxis() != clickedState.getValue(FACING).getAxis()) {
+            facing = clickedState.getValue(FACING);
+        } else if (clickedFace.getAxis().isHorizontal()) {
+            facing = clickedFace;
+        } else {
+            facing = context.getHorizontalDirection().getOpposite();
+        }
+        return defaultBlockState().setValue(FACING, facing);
     }
 
     @Override
@@ -79,11 +89,11 @@ public final class CarriageInfoDisplayBlock extends BaseEntityBlock {
     protected VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos,
             CollisionContext context) {
         return switch (state.getValue(FACING)) {
-            case NORTH -> box(0, 2, 0, 16, 14, 3);
-            case SOUTH -> box(0, 2, 13, 16, 14, 16);
-            case EAST -> box(13, 2, 0, 16, 14, 16);
-            case WEST -> box(0, 2, 0, 3, 14, 16);
-            default -> box(0, 2, 0, 16, 14, 3);
+            case NORTH -> box(0.0D, 2.0D, 14.5D, 16.0D, 14.0D, 16.0D);
+            case SOUTH -> box(0.0D, 2.0D, 0.0D, 16.0D, 14.0D, 1.5D);
+            case EAST -> box(0.0D, 2.0D, 0.0D, 1.5D, 14.0D, 16.0D);
+            case WEST -> box(14.5D, 2.0D, 0.0D, 16.0D, 14.0D, 16.0D);
+            default -> box(0.0D, 2.0D, 14.5D, 16.0D, 14.0D, 16.0D);
         };
     }
 }

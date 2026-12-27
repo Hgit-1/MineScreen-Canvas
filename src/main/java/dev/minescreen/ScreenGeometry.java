@@ -2,6 +2,8 @@ package dev.minescreen;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
 /** Shared orientation math for tile groups, rendering and ray picking. */
@@ -43,6 +45,29 @@ public final class ScreenGeometry {
             case DOWN -> new Vec3(0.0D, -0.002D, 0.0D);
         };
         return Vec3.atLowerCornerOf(pos).add(local);
+    }
+
+    public static double screenDepthShift(BlockState state) {
+        if (state != null && state.getBlock() instanceof ScreenBlock
+                && state.hasProperty(ScreenBlock.MOUNT)) {
+            return state.getValue(ScreenBlock.MOUNT) == TextDisplayBlock.MountMode.CENTER
+                    ? -6.20D / 16.0D : -12.45D / 16.0D;
+        }
+        return 0.0D;
+    }
+
+    public static Vec3 screenOrigin(Level level, ScreenGroup group) {
+        Vec3 base = origin(group.origin(), group.facing());
+        if (level == null) return base;
+        double shift = screenDepthShift(level.getBlockState(group.master()));
+        return shift == 0.0D ? base : base.add(normal(group.facing()).scale(shift));
+    }
+
+    public static Vec3 screenOrigin(Level level, BlockPos pos, Direction facing) {
+        Vec3 base = origin(pos, facing);
+        if (level == null) return base;
+        double shift = screenDepthShift(level.getBlockState(pos));
+        return shift == 0.0D ? base : base.add(normal(facing).scale(shift));
     }
 
     public static Vec3 right(Direction facing) {

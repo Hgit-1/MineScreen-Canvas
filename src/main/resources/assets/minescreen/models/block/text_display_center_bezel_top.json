@@ -1,0 +1,6 @@
+{
+  "parent": "minescreen:block/text_display_center_bezel_top_base",
+  "textures": {
+    "frame": "minescreen:block/display_frame"
+  }
+}

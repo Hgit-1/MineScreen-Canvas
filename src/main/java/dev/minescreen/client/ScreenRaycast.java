@@ -117,7 +117,7 @@ public final class ScreenRaycast {
             return null;
         }
 
-        Vec3 planePoint = ScreenGeometry.origin(group.origin(), group.facing());
+        Vec3 planePoint = ScreenGeometry.screenOrigin(level, group);
         double distance = planePoint.subtract(rayStart).dot(normal) / denominator;
         if (distance < 0.0D || distance > MAX_DISTANCE) {
             return null;

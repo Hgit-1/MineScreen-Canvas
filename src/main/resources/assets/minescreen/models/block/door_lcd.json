@@ -1,7 +1,7 @@
 {
   "ambientocclusion": false,
   "textures": {
-    "frame": "minescreen:block/controller_chassis",
+    "frame": "minescreen:block/display_frame",
     "panel": "minescreen:block/controller_panel",
     "particle": "#frame"
   },

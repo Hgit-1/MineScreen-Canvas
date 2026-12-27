@@ -60,7 +60,8 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
             return;
         }
         TextDisplayGroup group = TextDisplayGroupManager.groupAt(level, display.getBlockPos());
-        if (group == null || !group.master().equals(display.getBlockPos())) {
+        if (group == null || !group.master().equals(display.getBlockPos())
+                || !group.isRectangular()) {
             return;
         }
         renderSurface(display, group, level, false, partialTick, poseStack, buffers);
@@ -73,11 +74,19 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
             Level level, boolean backSide, float partialTick, PoseStack poseStack,
             MultiBufferSource buffers) {
         Direction facing = group.facing();
+        TextDisplayBlock.MountMode mount = display.getBlockState().hasProperty(TextDisplayBlock.MOUNT)
+                ? display.getBlockState().getValue(TextDisplayBlock.MOUNT)
+                : TextDisplayBlock.MountMode.WALL;
+        double frontDepthShift = mount == TextDisplayBlock.MountMode.CENTER
+                ? -6.0D / 16.0D : -13.0D / 16.0D;
+        double backDepthOffset = mount == TextDisplayBlock.MountMode.CENTER
+                ? -4.064D / 16.0D : -0.19D;
         Vec3 frontRight = ScreenGeometry.right(facing);
         Vec3 up = ScreenGeometry.up(facing);
         Vec3 frontNormal = ScreenGeometry.normal(facing);
         Vec3 masterOrigin = ScreenGeometry.origin(display.getBlockPos(), facing)
-                .subtract(Vec3.atLowerCornerOf(display.getBlockPos()));
+                .subtract(Vec3.atLowerCornerOf(display.getBlockPos()))
+                .add(frontNormal.scale(frontDepthShift));
         // An L-shaped component may have no tile at (minRight, minUp). Offset from the actual
         // master tile to the logical canvas origin so holes do not shift the entire text plane.
         Vec3 frontOrigin = masterOrigin.add(frontRight.scale(-group.column(display.getBlockPos())))
@@ -85,7 +94,7 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
         Vec3 right = backSide ? frontRight.scale(-1.0D) : frontRight;
         Vec3 normal = backSide ? frontNormal.scale(-1.0D) : frontNormal;
         Vec3 origin = backSide
-                ? frontOrigin.add(frontRight.scale(group.columns())).add(frontNormal.scale(-0.19D))
+                ? frontOrigin.add(frontRight.scale(group.columns())).add(frontNormal.scale(backDepthOffset))
                 : frontOrigin;
         double elapsed = Math.max(0.0D,
                 level.getGameTime() - display.animationStartGameTime(backSide) + partialTick);
@@ -148,10 +157,10 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
                 : configuredSize * SIGN_TEXT_SCALE_AT_100;
         int canvasWidth = TEXT_WIDTH_PER_TILE * group.columns();
         int canvasHeight = TEXT_HEIGHT_PER_TILE * group.rows();
-        double innerLeft = fixedLcd ? 0.06D : 0.08D;
-        double innerBottom = 0.10D;
+        double innerLeft = fixedLcd ? 0.065D : 0.08D;
+        double innerBottom = 0.075D;
         double innerWidth = Math.max(0.01D, group.columns() - 2 * innerLeft);
-        double innerHeight = Math.max(0.01D, group.rows() - 0.24D);
+        double innerHeight = Math.max(0.01D, group.rows() - 0.15D);
         // Insets belong to the outside of the joined group, not to every physical tile. Fit and
         // center one logical canvas so a 3x2 board no longer leaves a large blank strip at its
         // right and bottom edges.
@@ -3191,8 +3200,8 @@ public final class TextDisplayRenderer implements BlockEntityRenderer<TextDispla
             boolean joinedUp = occupied.contains(cellKey(column, row + 1));
             double leftInset = joinedLeft ? -0.001D : 0.06D;
             double rightEdge = joinedRight ? 1.001D : 0.94D;
-            double bottomInset = joinedDown ? -0.001D : 0.10D;
-            double topEdge = joinedUp ? 1.001D : 0.86D;
+            double bottomInset = joinedDown ? -0.001D : 0.06D;
+            double topEdge = joinedUp ? 1.001D : 0.94D;
             Vec3 lowerLeft = tileOrigin.add(right.scale(leftInset)).add(up.scale(bottomInset))
                     .add(normal.scale(0.004D));
             Vec3 lowerRight = lowerLeft.add(right.scale(rightEdge - leftInset));

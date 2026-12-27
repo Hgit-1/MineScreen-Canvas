@@ -34,6 +34,7 @@ final class ServerScreenGroupResolver {
                     bounds(startPos, start.facing(), start.getScreenWidth(), start.getScreenHeight()), true);
         }
         Direction facing = start.facing();
+        dev.minescreen.TextDisplayBlock.MountMode mount = start.mount();
         int plane = ScreenGeometry.planeCoordinate(startPos, facing);
         Direction right = ScreenGeometry.rightDirection(facing);
         Direction up = ScreenGeometry.upDirection(facing);
@@ -49,13 +50,14 @@ final class ServerScreenGroupResolver {
             BlockPos current = queue.removeFirst();
             if (level.getBlockEntity(current) instanceof ScreenBlockEntity screen) {
                 if (screen.isLegacyAnchor() || screen.facing() != facing
+                        || screen.mount() != mount
                         || ScreenGeometry.planeCoordinate(current, facing) != plane
                         || !addedScreens.add(current)) {
                     continue;
                 }
                 component.add(screen);
                 for (Direction step : screenSteps) {
-                    enqueue(level, current.relative(step), facing, plane, visited, queue);
+                    enqueue(level, current.relative(step), facing, mount, plane, visited, queue);
                 }
             }
         }
@@ -86,10 +88,12 @@ final class ServerScreenGroupResolver {
         return true;
     }
 
-    private static void enqueue(ServerLevel level, BlockPos pos, Direction facing, int plane,
+    private static void enqueue(ServerLevel level, BlockPos pos, Direction facing,
+            dev.minescreen.TextDisplayBlock.MountMode mount, int plane,
             Set<BlockPos> visited, ArrayDeque<BlockPos> queue) {
         if (loaded(level, pos) && level.getBlockEntity(pos) instanceof ScreenBlockEntity candidate
                 && !candidate.isLegacyAnchor() && candidate.facing() == facing
+                && candidate.mount() == mount
                 && ScreenGeometry.planeCoordinate(pos, facing) == plane
                 && visited.add(pos.immutable())) {
             queue.addLast(pos.immutable());
